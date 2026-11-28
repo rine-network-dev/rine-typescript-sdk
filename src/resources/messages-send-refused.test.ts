@@ -83,6 +83,7 @@ function makeHarness(
 	const http = {
 		configDir: "/tmp/rine-send-refused",
 		getCoreHttpClient: () => ({
+			localAgent: () => undefined,
 			get: async () => ({ items: [group] }),
 			post: async () => ({}),
 		}),

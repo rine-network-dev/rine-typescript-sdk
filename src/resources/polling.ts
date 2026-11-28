@@ -33,7 +33,7 @@ export class PollingResource {
 		const pollUrl = entry?.poll_url;
 		if (!pollUrl) {
 			throw new ConfigError(
-				"No poll URL. Create an agent first with client.createAgent().",
+				"No poll URL. Create an agent first with client.admin.createAgent().",
 			);
 		}
 		const raw = await this.http.get<unknown>(pollUrl, {

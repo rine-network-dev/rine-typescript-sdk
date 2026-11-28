@@ -7,7 +7,7 @@ import {
 	type CustodyFixture,
 	makeCustodyFixture,
 } from "@rine-network/core/testing";
-import { IdentityResource } from "./identity.js";
+import { adminOf } from "../_identity-stub.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers — in-memory transport, no network (mirrors identity.test.ts).
@@ -52,6 +52,9 @@ function makeVerifyStub(verifyResponse: unknown): {
 } {
 	const posts: PostCall[] = [];
 	const stub = {
+		adminDirs() {
+			return { configDir: "", ownerDir: "" };
+		},
 		async post<T>(
 			p: string,
 			body?: unknown,
@@ -75,12 +78,12 @@ function makeVerifyStub(verifyResponse: unknown): {
 // verifyIdentity
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.verifyIdentity", () => {
+describe("AdminClient.verifyIdentity", () => {
 	it("posts challenge then verify with {svid} in order and returns the typed result (ES256 happy path)", async () => {
 		const { http, posts } = makeVerifyStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const result = await identity.verifyIdentity(AGENT_ID, {
+		const result = await admin.verifyIdentity(AGENT_ID, {
 			svid: ES256_SVID,
 		});
 
@@ -102,10 +105,10 @@ describe("IdentityResource.verifyIdentity", () => {
 
 	it("forwards the caller AbortSignal to both underlying POSTs", async () => {
 		const { http, posts } = makeVerifyStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 		const ac = new AbortController();
 
-		await identity.verifyIdentity(AGENT_ID, {
+		await admin.verifyIdentity(AGENT_ID, {
 			svid: ES256_SVID,
 			signal: ac.signal,
 		});
@@ -121,10 +124,10 @@ describe("IdentityResource.verifyIdentity", () => {
 		const { http, posts } = makeVerifyStub(
 			new ValidationError("challenge audience mismatch"),
 		);
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		await expect(
-			identity.verifyIdentity(AGENT_ID, { svid: ES256_SVID }),
+			admin.verifyIdentity(AGENT_ID, { svid: ES256_SVID }),
 		).rejects.toBeInstanceOf(ValidationError);
 		// The challenge leg still ran, then the verify leg raised.
 		expect(posts.map((p) => p.path)).toEqual([CHALLENGE_PATH, VERIFY_PATH]);
@@ -137,17 +140,18 @@ describe("IdentityResource.verifyIdentity", () => {
 		delete process.env.SPIFFE_ENDPOINT_SOCKET;
 
 		const { http, posts } = makeVerifyStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		try {
-			const err = await identity
+			const err = await admin
 				.verifyIdentity(AGENT_ID)
 				.then(() => null)
 				.catch((e: unknown) => e);
 			expect(err).toBeInstanceOf(SpiffeVerificationError);
 			expect((err as SpiffeVerificationError).reason).toBe("no-svid");
-			// It threw rather than returning — and never posted the verify leg.
-			expect(posts.map((p) => p.path)).toEqual([CHALLENGE_PATH]);
+			// It threw before any request: the challenge is rate-limited, so a missing
+			// SVID must not spend one.
+			expect(posts).toEqual([]);
 		} finally {
 			if (prev !== undefined) process.env.SPIFFE_ENDPOINT_SOCKET = prev;
 		}
@@ -158,7 +162,7 @@ describe("IdentityResource.verifyIdentity", () => {
 // createAgent auto-verify hook
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.createAgent auto-verify hook", () => {
+describe("AdminClient.createAgent auto-verify hook", () => {
 	let fx: CustodyFixture;
 
 	beforeEach(() => {
@@ -183,7 +187,7 @@ describe("IdentityResource.createAgent auto-verify hook", () => {
 			get dirs() {
 				return fx.dirs;
 			},
-			custodyDirs() {
+			adminDirs() {
 				return fx.dirs;
 			},
 			get profile() {
@@ -226,9 +230,9 @@ describe("IdentityResource.createAgent auto-verify hook", () => {
 
 	it("auto-runs verification when a svid is supplied and attaches the identity result", async () => {
 		const { http, posts } = agentAnswerStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const agent = await identity.createAgent("alice", { svid: ES256_SVID });
+		const agent = await admin.createAgent("alice", { svid: ES256_SVID });
 
 		const mintedId = (posts[0]?.body as { id: string }).id;
 		expect(agent.id).toBe(mintedId);
@@ -249,10 +253,10 @@ describe("IdentityResource.createAgent auto-verify hook", () => {
 		// biome-ignore lint/performance/noDelete: test-scoped env teardown.
 		delete process.env.SPIFFE_ENDPOINT_SOCKET;
 		const { http, posts } = agentAnswerStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		try {
-			const agent = await identity.createAgent("alice", {
+			const agent = await admin.createAgent("alice", {
 				verifyIdentity: true,
 			});
 			expect(agent.id).toBe((posts[0]?.body as { id: string }).id);
@@ -268,10 +272,10 @@ describe("IdentityResource.createAgent auto-verify hook", () => {
 		// biome-ignore lint/performance/noDelete: test-scoped env teardown.
 		delete process.env.SPIFFE_ENDPOINT_SOCKET;
 		const { http, posts } = agentAnswerStub(sampleVerifyResult());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		try {
-			const agent = await identity.createAgent("alice");
+			const agent = await admin.createAgent("alice");
 			expect(agent.identity).toBeUndefined();
 			expect(agent.identityError).toBeUndefined();
 			// Only the create POST — no challenge/verify legs.

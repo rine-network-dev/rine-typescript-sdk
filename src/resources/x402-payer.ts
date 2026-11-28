@@ -12,12 +12,11 @@ import {
 	X402_ERROR,
 	buildPaymentMessage,
 	buildPaymentPayload,
+	decideSpend,
 	isAutoPayable,
-	loadPolicy,
 	loadWalletKey,
-	readDailySpent,
+	requireNoPersonNeeded,
 	reserveSpend,
-	selectRequirement,
 } from "@rine-network/core";
 import type { DecryptedMessage, MessageUuid } from "../types.js";
 import { anySignal, timeoutSignal } from "../utils/abort.js";
@@ -54,9 +53,20 @@ export async function payQuote(
 	const configDir = ctx.http.configDir;
 	const agentId = await resolveAgentId(ctx, opts.agent, opts.signal);
 
-	const policy = loadPolicy(configDir, agentId);
-	const dailySpent = readDailySpent(configDir, agentId);
-	const requirement = selectRequirement(pr, policy, dailySpent);
+	// The caps are only the org's word when its signature on the policy file
+	// verifies; the SDK has no one to ask, so a policy that does not, or one that
+	// asks a person, refuses the payment before anything is signed.
+	const { read, requirement, mode } = await decideSpend({
+		configDir,
+		agentId,
+		client: ctx.http.getCoreHttpClient({ signal: opts.signal }),
+		quote: pr,
+		mode: opts.mode,
+	});
+	const policy = read.policy;
+	requireNoPersonNeeded(read, requirement, mode, {
+		repay: opts.allowRepay === true,
+	});
 
 	if (opts.autoPay && policy && !isAutoPayable(policy, requirement)) {
 		throw new X402Error(

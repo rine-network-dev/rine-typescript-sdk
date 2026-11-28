@@ -8,18 +8,16 @@
  *   A. Message-attached (the rine thread flow) — request work from a peer
  *      agent, pay the `rine.v1.x402_payment_required` quote it replies with
  *      via `client.payments.pay()`, then wait for the in-thread receipt.
- *   B. HTTP resource-gate — wrap `fetch` with `createX402Fetch()` so a plain
+ *   B. HTTP resource-gate — get a paying `fetch` from `client.payments.x402Fetch()` so a plain
  *      HTTP `402 Payment Required` response is paid automatically and the
  *      request retried.
  *
  * Run: `npx tsx examples/x402-payer.ts '<peer-handle>' [http-url]`
  */
 
-import { resolveConfigDir } from "@rine-network/core";
 import {
 	AsyncRineClient,
 	X402_MESSAGE_TYPE,
-	createX402Fetch,
 	isAgentHandle,
 } from "@rine-network/sdk";
 
@@ -95,10 +93,7 @@ if (httpUrl) {
 	if (!agentId) {
 		console.error("no agent on this credential set — skipping HTTP demo");
 	} else {
-		const payFetch = createX402Fetch({
-			configDir: resolveConfigDir(),
-			agentId,
-		});
+		const payFetch = await client.payments.x402Fetch({ agent: agentId });
 		const res = await payFetch(httpUrl);
 		console.log(`-> GET ${httpUrl} -> ${res.status}`);
 		console.log(await res.text());

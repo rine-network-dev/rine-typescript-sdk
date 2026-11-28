@@ -42,7 +42,7 @@ const { AsyncRineClient } = await import("./client.js");
 // positional parameter count surfaced via `Function.prototype.length`.
 // ---------------------------------------------------------------------------
 
-type Location = "client" | "groups" | "webhooks";
+type Location = "client" | "admin" | "groups" | "webhooks" | "funnel";
 
 interface SurfaceEntry {
 	readonly name: string;
@@ -87,18 +87,22 @@ const REGISTRY: readonly SurfaceEntry[] = [
 	// Identity
 	{ name: "whoami", location: "client", minArity: 0 },
 	{ name: "poll", location: "client", minArity: 0 },
-	{ name: "create_agent", location: "client", minArity: 1 },
-	{ name: "update_agent", location: "client", minArity: 2 },
-	{ name: "revoke_agent", location: "client", minArity: 1 },
-	{ name: "update_org", location: "client", minArity: 0 },
-	{ name: "erase_org", location: "client", minArity: 0 },
-	{ name: "export_org", location: "client", minArity: 0 },
 	{ name: "get_agent", location: "client", minArity: 1 },
 	{ name: "list_agents", location: "client", minArity: 0 },
 	{ name: "regenerate_poll_token", location: "client", minArity: 1 },
 	{ name: "revoke_poll_token", location: "client", minArity: 1 },
-	{ name: "get_quotas", location: "client", minArity: 0 },
 	{ name: "rotate_keys", location: "client", minArity: 1 },
+	{ name: "republish_mls_key_packages", location: "client", minArity: 1 },
+
+	// Admin — methods on client.admin.*, which sign as the org or a branch
+	{ name: "create_agent", location: "admin", minArity: 1 },
+	{ name: "update_agent", location: "admin", minArity: 2 },
+	{ name: "revoke_agent", location: "admin", minArity: 1 },
+	{ name: "verify_identity", location: "admin", minArity: 1 },
+	{ name: "update_org", location: "admin", minArity: 0 },
+	{ name: "erase_org", location: "admin", minArity: 0 },
+	{ name: "export_org", location: "admin", minArity: 0 },
+	{ name: "get_quotas", location: "admin", minArity: 0 },
 
 	// Agent Cards
 	{ name: "set_agent_card", location: "client", minArity: 2 },
@@ -148,6 +152,12 @@ const REGISTRY: readonly SurfaceEntry[] = [
 	{ name: "delete", location: "webhooks", minArity: 1 },
 	{ name: "deliveries", location: "webhooks", minArity: 1 },
 	{ name: "delivery_summary", location: "webhooks", minArity: 1 },
+
+	// Funnel — methods on client.funnel.*
+	{ name: "create", location: "funnel", minArity: 1 },
+	{ name: "list", location: "funnel", minArity: 1 },
+	{ name: "delete", location: "funnel", minArity: 2 },
+	{ name: "serve", location: "funnel", minArity: 1 },
 
 	// Lifecycle
 	{ name: "with_options", location: "client", minArity: 1 },
@@ -211,10 +221,14 @@ function ownerFor(
 	switch (location) {
 		case "client":
 			return client as unknown as MethodOwner;
+		case "admin":
+			return client.admin as unknown as MethodOwner;
 		case "groups":
 			return client.groups as unknown as MethodOwner;
 		case "webhooks":
 			return client.webhooks as unknown as MethodOwner;
+		case "funnel":
+			return client.funnel as unknown as MethodOwner;
 	}
 }
 

@@ -25,9 +25,10 @@ const SELF_BLOB = "SELF-SEALED-BLOB";
 // the self blob; the group encrypt helpers do NOT.
 vi.mock("@rine-network/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("../_agents-stub.js");
 	return {
 		...actual,
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(actual, () => [
 			{ id: SENDER_ID, handle: "me@acme.rine.network" },
 		]),
 		resolveAgent: vi.fn(async () => ({ agentId: SENDER_ID })),
@@ -90,6 +91,7 @@ function makeClient(): {
 
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async () => ({}),
 		post: async () => ({}),
 	});
@@ -104,6 +106,7 @@ function makeClient(): {
 	// GroupReadSchema parse succeeds for the group test.
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async () => ({
 			items: [
 				{
@@ -156,6 +159,7 @@ describe("self-seal on send/reply", () => {
 		// reply() fetches the original via core.get, then resolves owned agents.
 		// biome-ignore lint/suspicious/noExplicitAny: test override
 		(client as any).http.getCoreHttpClient = () => ({
+			localAgent: () => undefined,
 			get: async () => original,
 		});
 

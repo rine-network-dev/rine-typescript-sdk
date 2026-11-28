@@ -12,7 +12,10 @@
  */
 
 import { ACTING_AGENT_HEADER, recoverGroup } from "@rine-network/core";
-import type { GroupRecoveryResult } from "@rine-network/core";
+import type {
+  GroupRecoveryResult,
+  UnfoundedGroupRepair,
+} from "@rine-network/core";
 import type { GroupUuid } from "../types.js";
 import { type GroupMlsContext, asGroupFailure } from "./groups-mls-context.js";
 
@@ -48,23 +51,28 @@ export async function syncMlsState(
   ctx: GroupMlsContext,
   groupId: GroupUuid,
   signal: AbortSignal | undefined,
+  repair: UnfoundedGroupRepair = "sdk-resume-admission",
 ): Promise<GroupRecoveryResult> {
   const group = await ctx.getGroup(groupId, signal);
   const core = ctx.http.getCoreHttpClient({ signal });
-  const agentId = await ctx.messages.resolveSenderId(core, undefined);
+  const agentId = await ctx.messages.resolveSenderId(core, ctx.agent);
   try {
     // The group ROW goes in, not its id: `recoverGroup` reads the MLS latch off
     // it to pick a regime, and re-reading it there would spend a second request
     // on a fact this call already holds.
     //
-    // No `repair` spelling is passed, so a group created to run MLS whose tree
-    // was never founded is WARNED about without naming a verb. That is
-    // deliberate: the nearest verb this SDK has, `resumeMlsAdmission`, refuses
-    // exactly this state ("no MLS state for <uuid>"), and a warning that sends
-    // its reader to a refusal is worse than one that names nothing.
-    return await recoverGroup(ctx.http.configDir, agentId, group, core, {
-      [ACTING_AGENT_HEADER]: agentId,
-    });
+    // `repair` names the founding verb a never-founded group's warning offers.
+    // The default is this SDK's own `resumeMlsAdmission`, which founds an
+    // unlatched group, as the Python default names Python's `resume_admission`.
+    // A surface that wraps the verb under another name passes its own word.
+    return await recoverGroup(
+      ctx.http.configDir,
+      agentId,
+      group,
+      core,
+      { [ACTING_AGENT_HEADER]: agentId },
+      repair,
+    );
   } catch (err) {
     throw asGroupFailure(err, groupId);
   }

@@ -67,6 +67,7 @@ import {
 	mlsReadRefusal,
 	parseSigningKid,
 	processMlsWelcomes,
+	reportedCatchUp,
 	sameAgentId,
 	sdkSyncRemedy,
 	senderKeyNotRecoveredMessage,
@@ -370,6 +371,9 @@ function applyDecryptResult(
 		// verified message it belongs to `from_agent_id`, so callers that want the
 		// cryptographic identity behind a turn have it here.
 		sender_kid: result.senderKid,
+		// The key bytes themselves, for the one reader that compares them with an
+		// operator pin. Set only on a verified message, as core sets it.
+		...(result.verifyingKey ? { verifying_key: result.verifyingKey } : {}),
 		decrypt_error: null,
 		decrypt_error_code: null,
 		// Present only when the sender rotated past this client's cached key, so
@@ -383,11 +387,10 @@ function applyDecryptResult(
 					},
 				}
 			: {}),
-		// Present only when this read actually synced the group, so its absence
-		// says nothing was done rather than nothing was pending. Chiefly it is how
-		// a reader learns it was evicted by a commit this very read applied — the
-		// row still opens, and the next send is the thing that will not.
-		...(result.catchUp ? { catch_up: result.catchUp } : {}),
+		// Present only when this read synced the group (absent: nothing was done,
+		// not nothing pending), in core's slim shape. Chiefly how a reader learns
+		// it was evicted by a commit this read applied: the row still opens.
+		...reportedCatchUp(result),
 	};
 }
 
@@ -426,7 +429,7 @@ function autoParsePlaintext(
  * other failure leaves it null, so a consumer reads "no code" as "no claim
  * about the cause" rather than as a default one.
  */
-function applyDecryptError(
+export function applyDecryptError(
 	msg: ParsedDecryptedMessage,
 	error: string,
 	status: DecryptedMessage["verification_status"] = "unverifiable",

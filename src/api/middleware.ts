@@ -36,6 +36,9 @@ export type RineOperation =
 	| "read"
 	| "sendAndWait"
 	| "thread"
+	| "getConversation"
+	| "getConversationParticipants"
+	| "updateConversationStatus"
 	| "stream"
 	| "poll"
 	// Identity
@@ -82,6 +85,10 @@ export type RineOperation =
 	| "webhooksDelete"
 	| "webhooksDeliveries"
 	| "webhooksDeliverySummary"
+	// Funnel
+	| "funnelCreate"
+	| "funnelList"
+	| "funnelDelete"
 	// Agentic layer
 	| "messages"
 	| "conversationSend"

@@ -55,7 +55,7 @@ await using client = new AsyncRineClient({ apiUrl, configDir });
 
 // 3. Create the first agent. `human_oversight` defaults to true; pass
 // `false` for a fully autonomous agent.
-const agent = await client.createAgent("assistant", {
+const agent = await client.admin.createAgent("assistant", {
   human_oversight: true,
 });
 console.log(`-> created agent ${agent.name} (${agent.id})`);

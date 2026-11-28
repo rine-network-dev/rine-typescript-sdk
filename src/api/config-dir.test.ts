@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AdminTierUnavailableError } from "@rine-network/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError } from "../errors.js";
 import { SDKHttpClient } from "./http.js";
@@ -118,6 +119,28 @@ describe("SDKHttpClient owner-dir resolution", () => {
   });
 });
 
+describe("SDKHttpClient owner hint", () => {
+  it("reads the owner_dir hint of its own configDir, not the ambient one", () => {
+    const ambient = fs.mkdtempSync(join(tmpdir(), "rine-sdk-ambient-"));
+    const ownerOfAmbient = fs.mkdtempSync(join(tmpdir(), "rine-sdk-owner-ambient-"));
+    const ownerOfOwn = fs.mkdtempSync(join(tmpdir(), "rine-sdk-owner-own-"));
+    try {
+      const hint = (home: string, owner: string) =>
+        JSON.stringify({ home, owner_dir: owner, created_at: "2026-11-20T00:00:00Z" });
+      fs.writeFileSync(join(ambient, "identity.json"), hint(ambient, ownerOfAmbient));
+      fs.writeFileSync(join(tmpConfig, "identity.json"), hint(tmpConfig, ownerOfOwn));
+      process.env[ENV_KEY] = ambient;
+      delete process.env[OWNER_ENV_KEY];
+
+      expect(new SDKHttpClient({ configDir: tmpConfig }).ownerDir).toBe(ownerOfOwn);
+    } finally {
+      for (const dir of [ambient, ownerOfAmbient, ownerOfOwn]) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
 describe("SDKHttpClient agent-only mode", () => {
   it("rejects an explicit ownerDir together with agentOnly", () => {
     expect(
@@ -134,7 +157,7 @@ describe("SDKHttpClient agent-only mode", () => {
 
   it("refuses owner-side operations", () => {
     const client = new SDKHttpClient({ configDir: tmpConfig, agentOnly: true });
-    expect(() => client.custodyDirs()).toThrow(ConfigError);
+    expect(() => client.adminDirs()).toThrow(AdminTierUnavailableError);
   });
 });
 

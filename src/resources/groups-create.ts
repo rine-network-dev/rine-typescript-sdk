@@ -129,6 +129,8 @@ export interface GroupCreateOptions {
    * both ends of the round trip.
    */
   voteDurationHours?: number;
+  /** Agent to create the group as, and to found its MLS state as. */
+  agent?: string;
   signal?: AbortSignal;
 }
 
@@ -214,10 +216,12 @@ export async function createGroup(
   mlsContext: () => GroupMlsContext | null,
   name: string,
   opts: GroupCreateOptions,
+  actor: { extraHeaders?: Record<string, string> } = {},
 ): Promise<GroupCreateResult> {
   const raw = await http.post<unknown>("/groups", buildCreateBody(name, opts), {
     signal: opts.signal,
     operation: "groupsCreate",
+    ...actor,
   });
   const { group, roster } = parseCreateResponse(raw);
   const withRoster = (g: GroupRead): GroupCreateResult =>

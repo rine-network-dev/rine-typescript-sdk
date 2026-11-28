@@ -44,8 +44,13 @@ import type { MlsAdmissionResult } from "./groups-mls.js";
 
 export interface InviteOptions {
   message?: string;
+  /** Agent to invite as, and to seat the invitees as on an MLS group. */
+  agent?: string;
   signal?: AbortSignal;
 }
+
+/** The request options that name the acting agent, resolved by the caller. */
+type Actor = { extraHeaders?: Record<string, string> };
 
 /**
  * What a plural invite did, per agent.
@@ -73,11 +78,12 @@ export async function inviteOne(
   groupId: GroupUuid,
   agentId: AgentUuid,
   opts: InviteOptions | undefined,
+  actor: Actor = {},
 ): Promise<InviteResult> {
   const raw = await http.post<unknown>(
     `/groups/${groupId}/invite`,
     { agent_id: agentId, ...(opts?.message && { message: opts.message }) },
-    { signal: opts?.signal, operation: "groupsInvite" },
+    { signal: opts?.signal, operation: "groupsInvite", ...actor },
   );
   const result = parse(InviteResultSchema, raw);
   if (ctx) await seatAndNotify(ctx, groupId, [agentId], opts);
@@ -91,6 +97,7 @@ export async function inviteMany(
   groupId: GroupUuid,
   agentIds: readonly AgentUuid[],
   opts: InviteOptions | undefined,
+  actor: Actor = {},
 ): Promise<GroupInviteReport> {
   const raw = await http.post<unknown>(
     `/groups/${groupId}/invite`,
@@ -98,7 +105,7 @@ export async function inviteMany(
       agent_ids: [...agentIds],
       ...(opts?.message && { message: opts.message }),
     },
-    { signal: opts?.signal, operation: "groupsInvite" },
+    { signal: opts?.signal, operation: "groupsInvite", ...actor },
   );
   const report = parse(GroupAdmissionReportSchema, raw);
   if (!ctx) return report;
@@ -175,7 +182,7 @@ export async function notifyInvitees(
   const core = ctx.http.getCoreHttpClient({ signal: opts?.signal });
   let inviterId: string;
   try {
-    inviterId = await ctx.messages.resolveSenderId(core, undefined);
+    inviterId = await ctx.messages.resolveSenderId(core, ctx.agent);
   } catch (err) {
     console.warn(
       `Group-invite notifications for group ${group.id} were skipped: the ` +

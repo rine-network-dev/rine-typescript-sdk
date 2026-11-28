@@ -93,6 +93,7 @@ function harness(
 	const gets: { path: string; headers: Record<string, string> | undefined }[] =
 		[];
 	vi.spyOn(SDKHttpClient.prototype, "getCoreHttpClient").mockReturnValue({
+		localAgent: () => undefined,
 		get: async () => ({ items: agents, total: agents.length }),
 	} as unknown as CoreHttpClient);
 	vi.spyOn(SDKHttpClient.prototype, "get").mockImplementation((async (

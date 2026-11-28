@@ -49,10 +49,11 @@ const REFUSAL_HEAD = "sendAndWait() does not support group handles";
 
 vi.mock("@rine-network/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("../_agents-stub.js");
 	return {
 		...actual,
 		resolveAgent: vi.fn(async () => ({ agentId: SENDER_ID })),
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(actual, () => [
 			{ id: SENDER_ID, handle: "me@acme.rine.network" },
 		]),
 		sealForAgent: vi.fn(async () => ({
@@ -111,6 +112,7 @@ function makeClient(refuseWith: Record<string, number> = {}): {
 
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async (path: string) => {
 			reads.push(path);
 			if (path.startsWith("/groups/")) {

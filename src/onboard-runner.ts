@@ -13,6 +13,7 @@ import { dirname } from "node:path";
 import {
 	PHRASE_INSTRUCTION,
 	compareVerificationWordsForAgent,
+	configDirAt,
 	ownerDirNotice,
 	resolveApiUrl,
 	resolveConfigDir,
@@ -77,7 +78,7 @@ export async function runOnboardFlow(
 	io: OnboardIO = stdoutOnboardIO,
 ): Promise<string> {
 	const apiUrl = opts.apiUrl ?? resolveApiUrl();
-	const configDir = opts.configDir ?? resolveConfigDir();
+	const dir = opts.configDir === undefined ? resolveConfigDir() : configDirAt(opts.configDir);
 
 	io.log(`Onboarding org "${opts.slug}" at ${apiUrl} …`);
 	io.log("Solving registration proof-of-work (it takes longer the more registrations came recently from this network) …");
@@ -85,7 +86,7 @@ export async function runOnboardFlow(
 	let lastPct = -1;
 	const registration = await register({
 		apiUrl,
-		configDir,
+		configDir: dir.path,
 		ownerDir: opts.ownerDir,
 		email: opts.email,
 		slug: opts.slug,
@@ -101,12 +102,12 @@ export async function runOnboardFlow(
 
 	io.log("Registered. Creating your first agent …");
 	const client = new AsyncRineClient({
-		configDir,
+		configDir: dir.path,
 		apiUrl,
 		ownerDir: opts.ownerDir,
 	});
 	const agentName = opts.agentName ?? agentNameFromOrgName(opts.name, opts.slug);
-	const agent = await client.createAgent(agentName);
+	const agent = await client.admin.createAgent(agentName);
 
 	io.log("");
 	io.log(`Agent ready: ${agent.handle}`);
@@ -114,7 +115,7 @@ export async function runOnboardFlow(
 	// the string the server returned with the agent.
 	for (const line of verificationWordsLines(
 		compareVerificationWordsForAgent(
-			configDir,
+			dir.path,
 			agent.id,
 			agent.verification_words,
 		),
@@ -124,7 +125,7 @@ export async function runOnboardFlow(
 	io.log(`Org ${registration.orgId}, verification words: ${registration.orgWords}`);
 	io.log(`Recovery phrase file: ${registration.phrasePath}`);
 	io.log(PHRASE_INSTRUCTION);
-	io.log(`Config directory: ${configDir}`);
+	io.log(`Config directory: ${dir.shown}`);
 	io.log(ownerDirNotice(dirname(registration.phrasePath)));
 	for (const line of closingLines) io.log(line);
 	return agent.handle;

@@ -27,7 +27,7 @@ const createAgent = vi.fn();
 vi.mock("./onboard.js", () => ({ register }));
 vi.mock("./client.js", () => ({
 	AsyncRineClient: class {
-		createAgent = createAgent;
+		admin = { createAgent };
 	},
 }));
 

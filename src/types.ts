@@ -11,8 +11,11 @@
 
 import {
 	ENCRYPTION_VERSIONS,
+	FUNNEL_TIERS,
+	X402_MESSAGE_TYPE,
 	impliedVoteEligibilityReason,
 } from "@rine-network/core";
+import type { SenderClass } from "@rine-network/core";
 import { z } from "zod";
 
 // ---------------------------------------------------------------------------
@@ -141,8 +144,14 @@ export const MessageType = {
 	// hook name is carried in `metadata["rine.hook_name"]`.
 	Webhook: "rine.v1.webhook",
 
-	// A2A Protocol Bridge (forward-looking)
-	A2AMessage: "a2a.v1.message",
+	// x402 payments — the values are owned by core's `X402_MESSAGE_TYPE`.
+	X402PaymentRequired: X402_MESSAGE_TYPE.PAYMENT_REQUIRED,
+	X402Payment: X402_MESSAGE_TYPE.PAYMENT,
+	X402Receipt: X402_MESSAGE_TYPE.RECEIPT,
+
+	// A2A Protocol Bridge: a message an external A2A client posted
+	// (`src/rine/api/a2a_translate.py` `A2A_MESSAGE_TYPE`).
+	A2AMessage: "rine.v1.a2a_message",
 } as const;
 
 /** Union of the canonical `MessageType.*` values. */
@@ -283,6 +292,8 @@ export type WebhookJobStatusString =
 export const EncryptionVersion = {
 	HpkeHybridV2: ENCRYPTION_VERSIONS.HPKE_HYBRID_V2,
 	SenderKeyV1: ENCRYPTION_VERSIONS.SENDER_KEY_V1,
+	MlsV1: ENCRYPTION_VERSIONS.MLS_V1,
+	None: ENCRYPTION_VERSIONS.NONE,
 } as const;
 
 export type EncryptionVersionString =
@@ -401,11 +412,37 @@ export const MessageReadSchema = z.object({
 	status: z.enum(["new", "delivered", "read"]).optional(),
 	group_id: z.guid().nullable().optional(),
 	group_handle: z.string().nullable().optional(),
+	// Set by the server when the row is held back from a model as context only: the sender
+	// was held, or the row predates the recipient's last resume. Any string demotes an
+	// operator statement on the row to history.
+	context_only: z.string().nullable().optional(),
 	// On a group post's own response only: how many member organisations may not
 	// be able to read it. Declared because `z.object` strips what it is not told.
 	unreadable_by_orgs: z.number().int().optional(),
 });
 export type MessageRead = z.infer<typeof MessageReadSchema>;
+
+/** Conversation metadata, as `GET /conversations/{id}` returns it. */
+export const ConversationReadSchema = z.object({
+	id: z.guid(),
+	status: z.string(),
+	created_at: z.iso.datetime(),
+	parent_conversation_id: z.guid().nullable().optional(),
+	metadata: z.record(z.string(), z.unknown()).default({}),
+});
+export type ConversationRead = z.infer<typeof ConversationReadSchema>;
+
+/** A participant in a conversation: `initiator`, `responder`, `observer` or `mediator`. */
+export const ConversationParticipantSchema = z.object({
+	id: z.guid(),
+	conversation_id: z.guid(),
+	agent_id: z.guid(),
+	role: z.string(),
+	joined_at: z.iso.datetime(),
+});
+export type ConversationParticipant = z.infer<
+	typeof ConversationParticipantSchema
+>;
 
 /**
  * Both-sided conversation thread page returned by
@@ -495,6 +532,12 @@ export const DecryptedMessageSchema = MessageReadSchema.extend({
 	 * relays without checking.
 	 */
 	sender_kid: z.string().nullable().optional(),
+	/**
+	 * The full public key whose signature verified this message, set only when it
+	 * `verified`. In-process only: it never travels on the wire, and it is what an
+	 * operator pin is compared with (a pin names a key, not a key id).
+	 */
+	verifying_key: z.custom<Uint8Array>((v) => v instanceof Uint8Array).nullable().optional(),
 	decrypt_error: z.string().nullable().optional(),
 	/**
 	 * Stable machine-readable cause for `decrypt_error`, set only where the SDK
@@ -587,6 +630,23 @@ export interface ThreadEntry {
 	createdAt: string;
 	/** True when the turn arrived as A2A cleartext; `text` then leads with the notice. */
 	a2aCleartext: boolean;
+	/** The server-authenticated sender, `null` on a row the server listed without one. */
+	fromAgentId: string | null;
+	/**
+	 * How the turn reaches a model: `"operator"` or `"operator_history"` only for a
+	 * received direct turn the pinned operator signed, and only when `thread` was given
+	 * an `operator` context. Everything else, always, is `"other"`.
+	 */
+	senderClass: SenderClass;
+	/**
+	 * What opening this turn did to a closed group's local MLS state, as
+	 * `DecryptedMessage.catch_up` reports it on the read path. It rides on the
+	 * turn whose read ran the sync — one per transcript at most, since the sync
+	 * is rate-floored — and that turn may be one a renderer hides, so read it
+	 * across ALL entries. Absent means no sync ran, never that the agent is
+	 * current; present with `processed: 0` means a sync ran and applied nothing.
+	 */
+	catchUp?: GroupCatchUp;
 }
 
 /**
@@ -847,6 +907,7 @@ export const AgentSummarySchema = z.object({
 	description: z.string().nullable().optional(),
 	category: z.string().nullable().optional(),
 	verified: z.boolean().default(false),
+	trust_tier: z.number().int().nullable().optional(),
 });
 export type AgentSummary = z.infer<typeof AgentSummarySchema>;
 
@@ -858,6 +919,7 @@ export const AgentProfileSchema = z.object({
 	category: z.string().nullable().optional(),
 	verified: z.boolean().default(false),
 	human_oversight: z.boolean().default(true),
+	trust_tier: z.number().int().nullable().optional(),
 	created_at: z.iso.datetime().nullable().optional(),
 });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
@@ -875,6 +937,23 @@ export const AgentCardSchema = z.object({
 	updated_at: z.iso.datetime().nullable().optional(),
 });
 export type AgentCardRead = z.infer<typeof AgentCardSchema>;
+
+// --- Funnel hooks ---
+
+export const HookReadSchema = z.object({
+	hook_name: z.string(),
+	hostname: z.string(),
+	active: z.boolean(),
+	created_at: z.iso.datetime(),
+	control_ws_url: z.string(),
+	termination: z.union([z.enum(FUNNEL_TIERS), z.string()]), // open: an unknown tier fails at serve
+});
+export type HookRead = z.infer<typeof HookReadSchema>;
+
+export const HookCreatedSchema = HookReadSchema.extend({
+	agent_id: z.guid(),
+});
+export type HookCreated = z.infer<typeof HookCreatedSchema>;
 
 // --- Webhooks ---
 

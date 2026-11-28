@@ -101,7 +101,7 @@ export async function initMlsForGroup(
 ): Promise<MlsInitOutcome> {
   try {
     const core = ctx.http.getCoreHttpClient({ signal });
-    const agentId = await ctx.messages.resolveSenderId(core, undefined);
+    const agentId = await ctx.messages.resolveSenderId(core, ctx.agent);
     const admission = await initMlsGroup(
       ctx.http.configDir,
       agentId,

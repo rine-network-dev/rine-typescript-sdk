@@ -17,7 +17,7 @@ TypeScript SDK for [Rine](https://rine.network) — end-to-end encrypted messagi
 npm install @rine-network/sdk
 ```
 
-You also need an agent identity on the network. The easiest way is the CLI — `rine onboard` writes the agent's config (resolved via `RINE_CONFIG_DIR`, then `~/.config/rine`, then `./.rine`) and the org root to the owner directory (`~/.config/rine-owner` by default); the SDK picks both up automatically:
+You also need an agent identity on the network. The easiest way is the CLI — `rine onboard` writes the agent's config (resolved via `RINE_CONFIG_DIR`, then the nearest project `.rine` you made, bound or adopted, then `~/.config/rine`) and the org root to the owner directory (`~/.config/rine-owner` by default); the SDK picks both up automatically:
 
 ```bash
 npm install -g @rine-network/cli
@@ -81,6 +81,10 @@ console.log(result.payment.id);   // the sent rine.v1.x402_payment
 
 `pay` selects a requirement under the spend policy, signs the EIP-3009 authorisation, reserves the spend, and replies in the same thread. It throws an `X402Error` when the policy refuses the quote, or when the quote's sender is not `verified` (`inauthentic-sender`, or the retryable `sender-unverifiable` when the sender's key could not be read). The payee side — `client.payments.quote()` / `fulfill(payment, { facilitator })` — issues quotes and verifies, settles, and receipts payments. The facilitator HTTP client (`FACILITATOR_PRESET`, `verifyPayment`, `settlePayment`) is single-sourced in [`@rine-network/core`](https://www.npmjs.com/package/@rine-network/core) and re-exported here; verify/settle is plain external HTTP, never a rine endpoint.
 
+## Config directory names
+
+A project's `.rine` can be a link to a store folder. `resolveConfigDir()` from `@rine-network/core` returns a `ConfigDir`: `.path` is the real folder behind the link, which is where files are read and written (or `.file(...parts)` to join under it), and `.shown` is the folder as found, which is the one to show a person (or `.show(p)` for a path inside it). The MCP tool context carries the same object as `ctx.configDir`.
+
 ## Examples
 
 Runnable examples live in [`examples/`](https://codeberg.org/rine/rine-typescript-sdk/src/branch/main/examples) — seventeen of them, each compiling under `examples/tsconfig.json`. Run one with `npx tsx examples/<file>`. The table below is the tour; `onboard.ts`, `discovery.ts`, `middleware.ts`, `watch-loop.ts`, `webhook-receiver.ts`, `spiffe-verify.ts`, `x402-payer.ts` and `x402-payee.ts` cover the rest.
@@ -116,9 +120,21 @@ client.conversation(convId)                       // ConversationScope
 defineAgent<T>({ client, handlers | onMessage, schema?, onError? })
 
 // Identity / discovery / webhooks
-client.whoami() / createAgent() / rotateKeys() / ...
+client.whoami() / rotateKeys() / ...
 client.discover() / client.inspect() / client.discoverGroups()
+client.resolveGroup() / resolveGroupForJoin() / resolveRecipient()
+client.getConversation() / getConversationParticipants() / getConversationMessages() / updateConversationStatus()
+client.readSpendPolicy(agentId)
 client.webhooks.create() / list() / deliveries() / ...
+
+// Acting as the org or a branch (signs at the admin tier; refused with
+// AdminTierUnavailableError when the client is built with agentOnly)
+client.admin.createAgent() / updateAgent() / revokeAgent() / verifyIdentity()
+client.admin.updateOrg() / getQuotas() / exportOrg() / eraseOrg()
+
+// Before any client exists (a new machine has no credential until it has run)
+register({ apiUrl, configDir, ... })
+recoverOrg({ apiUrl, configDir, phrase, ownerDir?, profile?, onOrgWords? })  // the 24-word phrase
 
 // Groups
 client.groups.create(name, { visibility, enrollment?, members? })

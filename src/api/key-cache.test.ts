@@ -9,23 +9,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-// Hoisted so the (also-hoisted) vi.mock factory can close over the spy.
-const { getTokenSpy } = vi.hoisted(() => ({
-	getTokenSpy: vi.fn(async () => "stub-token"),
-}));
-
-vi.mock("@rine-network/core", async () => {
-	const actual =
-		await vi.importActual<typeof import("@rine-network/core")>(
-			"@rine-network/core",
-		);
-	return {
-		...actual,
-		getOrRefreshToken: getTokenSpy,
-	};
-});
-
 import {
 	KeyChainError,
 	fetchAgentKeys,
@@ -51,21 +34,35 @@ function sdkClient(fx: CustodyFixture): SDKHttpClient {
 	});
 }
 
+/** Reads of a peer's keys: every fetch except the token mint. */
+function keyReads(spy: ReturnType<typeof vi.fn>): number {
+	return spy.mock.calls.filter((c) => !String(c[0]).endsWith("/oauth/token"))
+		.length;
+}
+
 describe("SDKHttpClient peer-key cache", () => {
 	let fx: CustodyFixture;
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
-		getTokenSpy.mockClear();
 		fx = makeCustodyFixture();
 		seedAgent(fx, PEER_ID);
 		// The full, verifiable key chain for the fixture-org peer.
-		fetchSpy = vi.fn(
-			async () =>
-				new Response(JSON.stringify(publishedKeys(PEER_ID)), {
-					status: 200,
-					headers: { "content-type": "application/json" },
-				}),
+		// The client mints its own bearer, so the token route answers too.
+		fetchSpy = vi.fn(async (url: string) =>
+			String(url).endsWith("/oauth/token")
+				? new Response(
+						JSON.stringify({
+							access_token: "t",
+							expires_in: 900,
+							token_type: "bearer",
+						}),
+						{ status: 200 },
+					)
+				: new Response(JSON.stringify(publishedKeys(PEER_ID)), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					}),
 		);
 		vi.stubGlobal("fetch", fetchSpy);
 	});
@@ -82,7 +79,7 @@ describe("SDKHttpClient peer-key cache", () => {
 
 		expect(first.fromCache).toBe(false);
 		expect(second.fromCache).toBe(true);
-		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(keyReads(fetchSpy)).toBe(1);
 	});
 
 	it("gives each SDK client its own cache, so one cannot stale another", async () => {
@@ -93,7 +90,7 @@ describe("SDKHttpClient peer-key cache", () => {
 		const other = await fetchAgentKeys(b.getCoreHttpClient(), PEER_ID);
 
 		expect(other.fromCache).toBe(false);
-		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(keyReads(fetchSpy)).toBe(2);
 	});
 
 	it("still fetches fresh for an outbound seal after a verify filled the cache", async () => {
@@ -102,7 +99,7 @@ describe("SDKHttpClient peer-key cache", () => {
 		await fetchAgentKeys(http.getCoreHttpClient(), PEER_ID);
 		await fetchRecipientKeys(http.getCoreHttpClient(), PEER_ID);
 
-		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(keyReads(fetchSpy)).toBe(2);
 	});
 
 	it("keeps a peer pinned to its first org across operations", async () => {

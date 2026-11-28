@@ -20,16 +20,18 @@ import {
 	type PaymentPolicy,
 	type PaymentRequired,
 	type SettlementResponse,
+	type SpendPolicyMode,
 	type VerifyResponse,
 	createWallet,
 	getWalletAddress,
 	loadPolicy,
-	savePolicy,
+	savePolicyUnlessSigned,
 } from "@rine-network/core";
 import type { SDKHttpClient } from "../api/http.js";
 import type { AsyncRineClient } from "../client.js";
 import type { DecryptedMessage, MessageRead } from "../types.js";
 import { fulfill, issueQuote, sendReceipt } from "./x402-payee.js";
+import { createX402Fetch } from "./x402-fetch.js";
 import { awaitReceipt, payQuote } from "./x402-payer.js";
 import {
 	type FulfillOptions,
@@ -81,12 +83,16 @@ export class PaymentsResource {
 		return loadPolicy(this.http.configDir, await this.agentId(opts));
 	}
 
-	/** Persist the acting agent's spend policy (validated before write). */
+	/**
+	 * Persist the acting agent's spend policy (validated before write). Refuses to
+	 * replace a policy the org signed; that is `rine wallet policy set` with the
+	 * org root.
+	 */
 	async setPolicy(
 		policy: PaymentPolicy,
 		opts: { agent?: string; signal?: AbortSignal } = {},
 	) {
-		savePolicy(this.http.configDir, await this.agentId(opts), policy);
+		savePolicyUnlessSigned(this.http.configDir, await this.agentId(opts), policy);
 	}
 
 	// ---- payer -------------------------------------------------------------
@@ -102,6 +108,27 @@ export class PaymentsResource {
 		opts: { agent?: string; timeout?: number; signal?: AbortSignal } = {},
 	): Promise<DecryptedMessage | null> {
 		return awaitReceipt(this.ctx, conversationId, opts);
+	}
+
+	/**
+	 * A `fetch` that pays classic HTTP 402 challenges as the acting agent, under
+	 * its spend policy (see {@link createX402Fetch}).
+	 */
+	async x402Fetch(
+		opts: {
+			agent?: string;
+			mode?: SpendPolicyMode;
+			fetchImpl?: typeof fetch;
+			signal?: AbortSignal;
+		} = {},
+	): Promise<ReturnType<typeof createX402Fetch>> {
+		return createX402Fetch({
+			configDir: this.http.configDir,
+			agentId: await this.agentId(opts),
+			keysClient: this.http.getCoreHttpClient({ signal: opts.signal }),
+			mode: opts.mode,
+			fetchImpl: opts.fetchImpl,
+		});
 	}
 
 	// ---- payee -------------------------------------------------------------

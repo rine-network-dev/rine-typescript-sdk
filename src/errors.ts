@@ -12,6 +12,7 @@
 
 import {
 	PrincipalRevokedError as CorePrincipalRevokedError,
+	type RineErrorBody,
 	scopeOfRevokedCode,
 } from "@rine-network/core";
 import {
@@ -58,18 +59,21 @@ const STATUS_MAP: Map<
  * @param detail - Error detail string from the server.
  * @param raw   - Optional raw response body for debugging.
  * @param code  - The server's machine-readable error code, when it sent one.
+ * @param body  - The parsed error body, when the server sent a JSON object.
  */
 export function raiseForStatus(
 	status: number,
 	detail: string,
 	raw?: unknown,
 	code?: string,
+	body?: RineErrorBody,
 ): never {
 	const err = errorForStatus(status, detail, raw, code);
 	// Carried so a caller can branch on WHICH refusal this is — two 403s on the
 	// same route mean different things (`not_in_electorate` vs a plain
 	// membership refusal) and the only alternative is matching on the sentence.
 	if (code) err.code = code;
+	if (body) err.body = body;
 	throw err;
 }
 
@@ -102,8 +106,7 @@ function errorForStatus(
 /**
  * The SDK's own error for a revoked-principal refusal that `rine-core` raised from
  * the token mint, so a request the SDK makes itself raises one class whichever
- * route refused. Any other error comes back as it is. The parsed body is not
- * copied: the SDK's `RineApiError` has no `body` member.
+ * route refused. Any other error comes back as it is.
  *
  * Operations the SDK delegates to `rine-core` raise core's own class, like every
  * other core refusal; `isPrincipalRevokedError` answers true for both.
@@ -112,6 +115,7 @@ export function sdkErrorFromCore(error: unknown): unknown {
 	if (!(error instanceof CorePrincipalRevokedError)) return error;
 	const revoked = new PrincipalRevokedError(error.scope, error.detail, error.raw);
 	if (error.code !== undefined) revoked.code = error.code;
+	if (error.body !== undefined) revoked.body = error.body;
 	return revoked;
 }
 

@@ -12,11 +12,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SDKHttpClient } from "./api/http.js";
-import { OrgMismatchError } from "@rine-network/core";
+import { OrgMismatchError, RineApiError as CoreRineApiError } from "@rine-network/core";
 import { WhoAmIPrincipalKind } from "./types.js";
 import {
 	type CustodyFixture,
 	makeCustodyFixture,
+	seedOrgIdentity,
 } from "@rine-network/core/testing";
 
 // ---------------------------------------------------------------------------
@@ -36,9 +37,10 @@ vi.mock("@rine-network/core", async (importOriginal) => {
 // Import AFTER the mock — the SDK's onboard.ts binds the mocked function.
 const { register, validateSlug } = await import("./onboard.js");
 const {
+	ConfigError,
 	ConflictError,
 	RateLimitError,
-	RineError,
+	RineApiError,
 	ValidationError,
 } = await import("./errors.js");
 const {
@@ -50,21 +52,38 @@ const {
 	ErasureResultSchema,
 } = await import("./types.js");
 
-describe("register() — slug validation (client-side)", () => {
-	beforeEach(() => {
-		performRegistrationMock.mockReset();
-	});
+let registerTmp: string;
+let goodOpts: {
+	apiUrl: string;
+	configDir: string;
+	ownerDir: string;
+	email: string;
+	slug: string;
+	name: string;
+};
 
+beforeEach(() => {
+	performRegistrationMock.mockReset();
+	registerTmp = fs.mkdtempSync(path.join(os.tmpdir(), "rine-register-"));
+	goodOpts = {
+		apiUrl: "https://rine.network",
+		configDir: path.join(registerTmp, "config"),
+		ownerDir: path.join(registerTmp, "owner"),
+		email: "a@b.c",
+		slug: "my-org",
+		name: "My Org",
+	};
+});
+
+afterEach(() => {
+	fs.rmSync(registerTmp, { recursive: true, force: true });
+});
+
+describe("register() — slug validation (client-side)", () => {
 	it("throws ValidationError on a syntactically invalid slug", async () => {
-		await expect(
-			register({
-				apiUrl: "https://rine.network",
-				configDir: "/tmp/x",
-				email: "a@b.c",
-				slug: "-bad-start",
-				name: "n",
-			}),
-		).rejects.toBeInstanceOf(ValidationError);
+		await expect(register({ ...goodOpts, slug: "-bad-start" })).rejects.toBeInstanceOf(
+			ValidationError,
+		);
 		// Must fail client-side — no network call attempted.
 		expect(performRegistrationMock).not.toHaveBeenCalled();
 	});
@@ -75,13 +94,7 @@ describe("register() — slug validation (client-side)", () => {
 			org_words: "one two three",
 			phrase_path: "/owner/phrase.txt",
 		});
-		const out = await register({
-			apiUrl: "https://rine.network",
-			configDir: "/tmp/x",
-			email: "a@b.c",
-			slug: "my-org",
-			name: "My Org",
-		});
+		const out = await register(goodOpts);
 		expect(out).toEqual({
 			orgId: "abc",
 			orgWords: "one two three",
@@ -104,52 +117,66 @@ describe("register() — slug validation (client-side)", () => {
 });
 
 describe("register() — error mapping", () => {
-	beforeEach(() => {
-		performRegistrationMock.mockReset();
-	});
+	/** What rine-core throws for a refused registration request. */
+	const refused = (status: number, detail: string, raw?: unknown) =>
+		new CoreRineApiError(status, detail, raw);
 
-	const goodOpts = {
-		apiUrl: "https://rine.network",
-		configDir: "/tmp/x",
-		email: "a@b.c",
-		slug: "my-org",
-		name: "My Org",
-	};
-
-	it("maps 'already registered' to ConflictError", async () => {
+	it("maps a 409 to ConflictError, keeping the server's words and the status", async () => {
 		performRegistrationMock.mockRejectedValueOnce(
-			new Error("Email or slug already registered"),
-		);
-		await expect(register(goodOpts)).rejects.toBeInstanceOf(ConflictError);
-	});
-
-	it("maps 'Conflict' message to ConflictError, keeping the server's words", async () => {
-		performRegistrationMock.mockRejectedValueOnce(
-			new Error("Conflict: Slug already taken"),
+			refused(409, "Conflict: Slug already taken"),
 		);
 		const err = await register(goodOpts).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(ConflictError);
-		expect((err as Error).message).toContain("Slug already taken");
+		expect(err).toMatchObject({ status: 409, detail: "Conflict: Slug already taken" });
 	});
 
-	it("maps 'Rate limited' to RateLimitError", async () => {
+	it("maps a 429 to RateLimitError carrying the Retry-After seconds", async () => {
 		performRegistrationMock.mockRejectedValueOnce(
-			new Error("Rate limited — please wait before retrying"),
+			refused(
+				429,
+				"Rate limited — please wait before retrying",
+				new Response(null, { status: 429, headers: { "Retry-After": "7" } }),
+			),
 		);
-		await expect(register(goodOpts)).rejects.toBeInstanceOf(RateLimitError);
+		const err = await register(goodOpts).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(RateLimitError);
+		expect((err as InstanceType<typeof RateLimitError>).retryAfter).toBe(7);
 	});
 
-	it("maps 'expired' challenge to RineError", async () => {
+	it("maps a 410 on the solve to the class its status names", async () => {
 		performRegistrationMock.mockRejectedValueOnce(
-			new Error("Challenge expired — please try again"),
+			refused(410, "Challenge expired — please try again"),
 		);
-		await expect(register(goodOpts)).rejects.toBeInstanceOf(RineError);
+		const err = await register(goodOpts).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(RineApiError);
+		expect(err).toMatchObject({ status: 410, detail: "Challenge expired — please try again" });
 	});
 
-	it("rethrows unknown errors unchanged", async () => {
-		const raw = new Error("something else");
+	it("carries the server's error code through the mapping", async () => {
+		const coded = refused(409, "Conflict: Slug already taken");
+		Object.assign(coded, { code: "slug_taken" });
+		performRegistrationMock.mockRejectedValueOnce(coded);
+		await expect(register(goodOpts)).rejects.toMatchObject({ code: "slug_taken" });
+	});
+
+	it("rethrows an error that is not an API refusal unchanged", async () => {
+		const raw = new Error("Unsupported algorithm: x. Please upgrade.");
 		performRegistrationMock.mockRejectedValueOnce(raw);
 		await expect(register(goodOpts)).rejects.toBe(raw);
+	});
+
+	it("passes extraHeaders to the registration flow", async () => {
+		performRegistrationMock.mockResolvedValueOnce({ org_id: "o", org_words: "w", phrase_path: "p" });
+		await register({ ...goodOpts, extraHeaders: { "X-Forwarded-For": "203.0.113.7" } });
+		expect(performRegistrationMock.mock.calls[0]?.[5]).toEqual({
+			"X-Forwarded-For": "203.0.113.7",
+		});
+	});
+
+	it("raises ConfigError, before any request, when the owner dir already holds an org", async () => {
+		seedOrgIdentity(goodOpts.ownerDir);
+		await expect(register(goodOpts)).rejects.toBeInstanceOf(ConfigError);
+		expect(performRegistrationMock).not.toHaveBeenCalled();
 	});
 });
 
@@ -205,15 +232,18 @@ describe("Domain constant objects", () => {
 		expect(EncryptionVersion).toEqual({
 			HpkeHybridV2: "hpke-hybrid-v2",
 			SenderKeyV1: "sender-key-v1",
+			MlsV1: "mls-v1",
+			None: "none",
 		});
 	});
 });
 
 // ---------------------------------------------------------------------------
-// IdentityResource — org lifecycle + createAgent poll_url + lazy cache
+// AdminClient and IdentityResource — org lifecycle + createAgent poll_url + lazy cache
 // ---------------------------------------------------------------------------
 
 const { IdentityResource } = await import("./resources/identity.js");
+const { adminOf } = await import("./_identity-stub.js");
 
 interface Call {
 	method: string;
@@ -255,7 +285,7 @@ function makeHttp(
 		get dirs() {
 			return { configDir, ownerDir };
 		},
-		custodyDirs() {
+		adminDirs() {
 			return { configDir, ownerDir };
 		},
 		get profile() {
@@ -349,7 +379,7 @@ function sampleErasure(overrides: Record<string, unknown> = {}): Record<string, 
 // createAgent — poll_url persistence
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.createAgent — poll_url persistence", () => {
+describe("AdminClient.createAgent — poll_url persistence", () => {
 	let fx: CustodyFixture;
 	beforeEach(() => {
 		fx = makeCustodyFixture();
@@ -372,9 +402,9 @@ describe("IdentityResource.createAgent — poll_url persistence", () => {
 				sampleAgent({ id: (body as { id: string }).id, poll_url: pollUrl }),
 			{ ownerDir: fx.dirs.ownerDir, profile: "agent" },
 		);
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await identity.createAgent("alice");
+		await admin.createAgent("alice");
 
 		expect(profiles().agent?.poll_url).toBe(pollUrl);
 	});
@@ -385,9 +415,9 @@ describe("IdentityResource.createAgent — poll_url persistence", () => {
 			(_method, _path, body) => sampleAgent({ id: (body as { id: string }).id }),
 			{ ownerDir: fx.dirs.ownerDir, profile: "agent" },
 		);
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await identity.createAgent("alice");
+		await admin.createAgent("alice");
 
 		expect(profiles().agent?.poll_url).toBeUndefined();
 	});
@@ -397,12 +427,12 @@ describe("IdentityResource.createAgent — poll_url persistence", () => {
 // updateOrg
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.updateOrg", () => {
+describe("AdminClient.updateOrg", () => {
 	it("PATCHes /org with a snake_case body and omits undefined fields", async () => {
 		const { http, calls } = makeHttp("/tmp/x", () => sampleOrg({ name: "New" }));
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await identity.updateOrg({
+		await admin.updateOrg({
 			name: "New",
 			contact_email: "x@y.z",
 			country_code: undefined, // intentionally omitted
@@ -421,10 +451,10 @@ describe("IdentityResource.updateOrg", () => {
 			if (method === "DELETE" && p === `/orgs/${ORG_ID}`) return sampleErasure();
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await identity.updateOrg({ name: "New" });
-		await identity.eraseOrg({ confirm: true });
+		await admin.updateOrg({ name: "New" });
+		await admin.eraseOrg({ confirm: true });
 
 		// 2 calls (PATCH + DELETE) — no GET /whoami.
 		expect(call).toBe(2);
@@ -436,24 +466,24 @@ describe("IdentityResource.updateOrg", () => {
 // eraseOrg — confirm guard + route
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.eraseOrg — confirm guard", () => {
-	it("throws RineError when confirm is not true", async () => {
+describe("AdminClient.eraseOrg — confirm guard", () => {
+	it("throws TypeError when confirm is not true", async () => {
 		const { http, calls } = makeHttp("/tmp/x", () => sampleErasure());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		await expect(
-			identity.eraseOrg({ confirm: false }),
-		).rejects.toBeInstanceOf(RineError);
+			admin.eraseOrg({ confirm: false }),
+		).rejects.toBeInstanceOf(TypeError);
 		// Guard must fire BEFORE any network call — no GET /org, no DELETE.
 		expect(calls).toHaveLength(0);
 	});
 
 	it("throws with an irreversibility message mentioning confirm=true", async () => {
 		const { http } = makeHttp("/tmp/x", () => sampleErasure());
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
 		await expect(
-			identity.eraseOrg({ confirm: false }),
+			admin.eraseOrg({ confirm: false }),
 		).rejects.toThrow(/confirm.*true/i);
 	});
 
@@ -463,9 +493,9 @@ describe("IdentityResource.eraseOrg — confirm guard", () => {
 			if (method === "DELETE" && p === `/orgs/${ORG_ID}`) return sampleErasure();
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const result = await identity.eraseOrg({ confirm: true });
+		const result = await admin.eraseOrg({ confirm: true });
 
 		expect(result.org_id).toBe(ORG_ID);
 		expect(result.messages_deleted).toBe(5);
@@ -481,10 +511,10 @@ describe("IdentityResource.eraseOrg — confirm guard", () => {
 			if (method === "DELETE") return sampleErasure();
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 		const ac = new AbortController();
 
-		await identity.eraseOrg({ confirm: true, signal: ac.signal });
+		await admin.eraseOrg({ confirm: true, signal: ac.signal });
 
 		const deleteCall = calls.find((c) => c.method === "DELETE");
 		expect(deleteCall?.opts?.signal).toBe(ac.signal);
@@ -495,7 +525,7 @@ describe("IdentityResource.eraseOrg — confirm guard", () => {
 // exportOrg
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.exportOrg", () => {
+describe("AdminClient.exportOrg", () => {
 	it("GETs /orgs/{orgId}/export and returns the array as-is", async () => {
 		const records = [{ type: "agent" }, { type: "message" }];
 		const { http, calls } = makeHttp("/tmp/x", (method, p) => {
@@ -503,9 +533,9 @@ describe("IdentityResource.exportOrg", () => {
 			if (method === "GET" && p === `/orgs/${ORG_ID}/export`) return records;
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const out = await identity.exportOrg();
+		const out = await admin.exportOrg();
 
 		expect(out).toEqual(records);
 		expect(calls.some((c) => c.path === `/orgs/${ORG_ID}/export`)).toBe(true);
@@ -518,9 +548,9 @@ describe("IdentityResource.exportOrg", () => {
 			if (method === "GET" && p === `/orgs/${ORG_ID}/export`) return ndjson;
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const out = await identity.exportOrg();
+		const out = await admin.exportOrg();
 
 		expect(out).toEqual([{ type: "agent" }, { type: "message" }]);
 	});
@@ -531,9 +561,9 @@ describe("IdentityResource.exportOrg", () => {
 			if (method === "GET" && p === `/orgs/${ORG_ID}/export`) return { type: "a" };
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const out = await identity.exportOrg();
+		const out = await admin.exportOrg();
 
 		expect(out).toEqual([{ type: "a" }]);
 	});
@@ -620,7 +650,7 @@ describe("IdentityResource.whoami", () => {
 // Lazy org-ID cache
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource — lazy org-ID cache", () => {
+describe("AdminClient — lazy org-ID cache", () => {
 	it("calls whoami once, then reuses the cached ID across erase/export", async () => {
 		let orgCalls = 0;
 		const { http } = makeHttp("/tmp/x", (method, p) => {
@@ -632,10 +662,10 @@ describe("IdentityResource — lazy org-ID cache", () => {
 			if (method === "GET" && p === `/orgs/${ORG_ID}/export`) return [];
 			return null;
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await identity.exportOrg();
-		await identity.eraseOrg({ confirm: true });
+		await admin.exportOrg();
+		await admin.eraseOrg({ confirm: true });
 
 		// First exportOrg fetched /whoami once; second eraseOrg hits the cache.
 		expect(orgCalls).toBe(1);

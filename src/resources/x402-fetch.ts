@@ -16,13 +16,14 @@
 
 import {
 	type Eip3009Signed,
+	type KeysClient,
 	type PaymentRequired,
+	type SpendPolicyMode,
 	buildPaymentPayload,
-	loadPolicy,
+	decideSpend,
 	loadWalletKey,
-	readDailySpent,
+	requireNoPersonNeeded,
 	reserveSpend,
-	selectRequirement,
 } from "@rine-network/core";
 
 export interface X402FetchOptions {
@@ -30,6 +31,17 @@ export interface X402FetchOptions {
 	configDir: string;
 	/** Agent id whose wallet signs (the `keys/{agentId}/` folder). */
 	agentId: string;
+	/**
+	 * The core HTTP client that fetches the agent's published keys, used to check
+	 * the org's signature on the spend policy. `client.payments.x402Fetch()`
+	 * supplies it.
+	 */
+	keysClient: KeysClient;
+	/**
+	 * Whether an unsigned spend policy may be used. Defaults to the
+	 * `RINE_SPEND_POLICY` environment variable (`any` when unset).
+	 */
+	mode?: SpendPolicyMode;
 	/** Injectable fetch (defaults to global `fetch`) — for tests / custom agents. */
 	fetchImpl?: typeof fetch;
 }
@@ -57,7 +69,7 @@ function encodePaymentHeader(
 /**
  * Build a `fetch`-compatible function that transparently pays x402 402
  * challenges. On a non-402 response the original response is returned unchanged.
- * A policy refusal throws (from `selectRequirement`) — the request is NOT paid.
+ * A policy refusal throws (from `selectRequirement` or `requireNoPersonNeeded`) — the request is NOT paid.
  */
 export function createX402Fetch(
 	opts: X402FetchOptions,
@@ -68,9 +80,17 @@ export function createX402Fetch(
 		if (first.status !== 402) return first;
 
 		const pr = (await first.clone().json()) as PaymentRequired;
-		const policy = loadPolicy(opts.configDir, opts.agentId);
-		const dailySpent = readDailySpent(opts.configDir, opts.agentId);
-		const requirement = selectRequirement(pr, policy, dailySpent);
+		// Nobody is here to approve: a policy whose signature does not verify, or
+		// one that asks a person, refuses the payment before anything is signed.
+		const { read, requirement, mode } = await decideSpend({
+			configDir: opts.configDir,
+			agentId: opts.agentId,
+			client: opts.keysClient,
+			quote: pr,
+			mode: opts.mode,
+		});
+		const policy = read.policy;
+		requireNoPersonNeeded(read, requirement, mode, { repay: false });
 
 		const walletKey = loadWalletKey(opts.configDir, opts.agentId);
 		const payload = buildPaymentPayload(pr, requirement, walletKey);

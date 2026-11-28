@@ -33,9 +33,10 @@ const ORG_AGENTS: Array<Record<string, unknown>> = [];
 
 vi.mock("@rine-network/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("../_agents-stub.js");
 	return {
 		...actual,
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(actual, () => [
 			{ id: SENDER_ID, handle: "me@acme.rine.network" },
 			...ORG_AGENTS,
 		]),
@@ -98,6 +99,7 @@ function makeClient(agents: unknown[]): {
 
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async (path: string) => {
 			paths.push(path);
 			// `/agents` is `fetchAgents`' route, and `send()` reads it once through

@@ -6,14 +6,24 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createWallet, readDailySpent, savePolicy } from "@rine-network/core";
+import {
+	SpendPolicyMode,
+	X402_ERROR,
+	createWallet,
+	readDailySpent,
+	savePolicy,
+} from "@rine-network/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createX402Fetch } from "./x402-fetch.js";
 
 const AGENT_ID = randomUUID();
+/** An unsigned policy never reaches the key fetch; a signed one would fail the test here. */
+const NO_KEYS_FETCH = {
+	get: () => Promise.reject(new Error("keys must not be fetched")),
+} as unknown as Parameters<typeof createX402Fetch>[0]["keysClient"];
 const EURC_BASE = "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42";
 
 const POLICY = {
@@ -64,6 +74,7 @@ describe("createX402Fetch", () => {
 			configDir: tmp,
 			agentId: AGENT_ID,
 			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
 		});
 		const res = await x402fetch("https://api.example/data");
 
@@ -96,6 +107,7 @@ describe("createX402Fetch", () => {
 			configDir: tmp,
 			agentId: AGENT_ID,
 			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
 		});
 		const res = await x402fetch("https://api.example/data");
 
@@ -110,6 +122,7 @@ describe("createX402Fetch", () => {
 			configDir: tmp,
 			agentId: AGENT_ID,
 			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
 		});
 		const res = await x402fetch("https://api.example/free");
 		expect(res.status).toBe(200);
@@ -125,6 +138,47 @@ describe("createX402Fetch", () => {
 			configDir: tmp,
 			agentId: AGENT_ID,
 			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
+		});
+
+		await expect(x402fetch("https://api.example/data")).rejects.toMatchObject({
+			name: "X402Error",
+		});
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(readDailySpent(tmp, AGENT_ID)).toBe(0n);
+	});
+
+	it("test_fetch_when_signed_only_and_policy_unsigned_refuses_before_signing", async () => {
+		savePolicy(tmp, AGENT_ID, POLICY);
+		const fetchImpl = vi.fn(
+			async () => new Response(JSON.stringify(quoteBody()), { status: 402 }),
+		);
+		const x402fetch = createX402Fetch({
+			configDir: tmp,
+			agentId: AGENT_ID,
+			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
+			mode: SpendPolicyMode.SignedOnly,
+		});
+
+		await expect(x402fetch("https://api.example/data")).rejects.toMatchObject({
+			code: X402_ERROR.POLICY_UNTRUSTED,
+		});
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(readDailySpent(tmp, AGENT_ID)).toBe(0n);
+	});
+
+	it("test_fetch_when_policy_file_is_corrupt_refuses_before_signing", async () => {
+		mkdirSync(join(tmp, "keys", AGENT_ID), { recursive: true });
+		writeFileSync(join(tmp, "keys", AGENT_ID, "payments.json"), "{not json");
+		const fetchImpl = vi.fn(
+			async () => new Response(JSON.stringify(quoteBody()), { status: 402 }),
+		);
+		const x402fetch = createX402Fetch({
+			configDir: tmp,
+			agentId: AGENT_ID,
+			fetchImpl,
+			keysClient: NO_KEYS_FETCH,
 		});
 
 		await expect(x402fetch("https://api.example/data")).rejects.toMatchObject({

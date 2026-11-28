@@ -36,6 +36,7 @@ import {
   ACTING_AGENT_HEADER,
   addMlsGroupMembers,
   establishMlsMembership,
+  initMlsGroup,
   isMlsWelcomeRefusedError,
   notAnMlsGroupResume,
   reportFailedSetup,
@@ -91,7 +92,7 @@ export async function establishJoinedMls(
 ): Promise<void> {
   try {
     const core = ctx.http.getCoreHttpClient({ signal });
-    const agentId = await ctx.messages.resolveSenderId(core, undefined);
+    const agentId = await ctx.messages.resolveSenderId(core, ctx.agent);
     const result = await establishMlsMembership(
       ctx.http.configDir,
       agentId,
@@ -138,7 +139,7 @@ export async function memberAlreadySeated(
       configDir: ctx.http.configDir,
       groupId,
       client: core,
-      actingAgent: () => ctx.messages.resolveSenderId(core, undefined),
+      actingAgent: () => ctx.messages.resolveSenderId(core, ctx.agent),
     },
     warnFailedSetup(groupId),
     readMembers,
@@ -164,7 +165,7 @@ export async function addMembersToMls(
   if (!groupIsMls(group) || memberAgentIds.length === 0) return undefined;
   try {
     const core = ctx.http.getCoreHttpClient({ signal });
-    const adminId = await ctx.messages.resolveSenderId(core, undefined);
+    const adminId = await ctx.messages.resolveSenderId(core, ctx.agent);
     const result = await addMlsGroupMembers(
       ctx.http.configDir,
       adminId,
@@ -194,6 +195,12 @@ export async function addMembersToMls(
  * the first was an add commit already, so what a part-founded group needs is
  * the add path re-run over its still-unseated invitees. Run it twice and the
  * second run seats nobody, reporting every invitee `already_in_group`.
+ *
+ * A group created to run MLS whose ratchet tree was never founded has no latch
+ * yet, so it is founded first (rine-core's `initMlsGroup`) and its roster
+ * seated by the founding itself. The server's own init window decides whether
+ * founding is allowed yet, and says so if it is not. `reclaim` is not run on a
+ * group founded here: it has no orphans.
  *
  * Unlike the hooks above this is not best-effort: it is the whole of what the
  * caller asked for, so a failure is raised. An evicted member gets rine's own
@@ -231,14 +238,29 @@ export async function resumeMlsAdmission(
   // (`has_read_access` admits any org holding a member agent), and
   // `GET /agents/keys`, which is unauthenticated. The conclusion is right and
   // that reason is not — the same 🔴 `rine-core/src/mls-orphans.ts` carries.
-  const actingId = await ctx.messages.resolveSenderId(core, undefined);
+  const actingId = await ctx.messages.resolveSenderId(core, ctx.agent);
+  const headers = { [ACTING_AGENT_HEADER]: actingId };
   try {
+    // Founding and continuing are the same loop at different points, so which
+    // one this is comes down to whether the group is latched, as in the Python
+    // twin `group_resume._resume`. An unlatched group has no state to continue
+    // from and is founded; reclamation has nothing to retire there, since every
+    // leaf in it is minted by the founding commits themselves.
+    if (!groupIsMls(group)) {
+      return await initMlsGroup(
+        ctx.http.configDir,
+        actingId,
+        groupId,
+        core,
+        headers,
+      );
+    }
     return await resumeMlsGroupAdmission(
       ctx.http.configDir,
       actingId,
       groupId,
       core,
-      { [ACTING_AGENT_HEADER]: actingId },
+      headers,
       { reclaim },
     );
   } catch (err) {

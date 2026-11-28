@@ -27,7 +27,8 @@
  *
  * 🔴 **It does not reach the constructor rung.** `new AsyncRineClient({ agent })`
  * and `withAgent()` still put the value on the header verbatim
- * (`api/http.ts`), so a bare name there is refused by the server with a 422 —
+ * (`api/http.ts`), so a bare name there is refused by the server with a 422
+ * (an agent-only client refuses it itself and asks for a handle or UUID) —
  * that rung has no resolved id to substitute and no lookup at construction
  * time, and closing it is a behaviour decision rather than a refactor. The
  * asymmetry is deliberate and documented in

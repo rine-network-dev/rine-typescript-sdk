@@ -2,7 +2,7 @@
  * Per-instance jittered refresh margin.
  *
  * The desync benefit is only real if each SDKHttpClient draws its own margin at
- * construction and threads it into getOrRefreshToken. These tests drive an
+ * construction and threads it into the tier token source. These tests drive an
  * authenticated request through the public client surface and assert the margin
  * the core token helper receives is (a) per-instance stable and (b) distinct
  * across co-located instances — i.e. two agents started together no longer
@@ -14,19 +14,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Hoisted so the (also-hoisted) vi.mock factory can close over the spies.
 // Distinct margins per constructed client, mirroring what independent RNG draws
 // would produce, so the assertion below proves desync rather than a shared value.
-const { getTokenSpy, marginSpy } = vi.hoisted(() => ({
-	getTokenSpy: vi.fn(async () => "stub-token"),
+const { signerSpy, marginSpy } = vi.hoisted(() => ({
+	signerSpy: vi.fn(),
 	marginSpy: vi.fn(),
 }));
 
 vi.mock("@rine-network/core", async () => {
+	const { stubTierAuth } = await import("../_tier-auth-stub.js");
 	const actual =
 		await vi.importActual<typeof import("@rine-network/core")>(
 			"@rine-network/core",
 		);
 	return {
 		...actual,
-		getOrRefreshToken: getTokenSpy,
+		createTierTokenFn: (
+			_dirs: unknown,
+			_apiUrl: string,
+			_profile: string | undefined,
+			opts: { refreshMargin?: number },
+		) => {
+			signerSpy(opts);
+			return stubTierAuth();
+		},
 		jitteredRefreshMargin: marginSpy,
 	};
 });
@@ -40,10 +49,11 @@ import { SDKHttpClient } from "./http.js";
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 
-/** refreshMargin passed on the Nth getOrRefreshToken call (4th positional arg). */
+/** refreshMargin the Nth client handed to its tier token source. */
 function marginOfCall(n: number): number | undefined {
-	const args = getTokenSpy.mock.calls[n] as unknown[] | undefined;
-	const opts = args?.[3] as { refreshMargin?: number } | undefined;
+	const opts = signerSpy.mock.calls[n]?.[0] as
+		| { refreshMargin?: number }
+		| undefined;
 	return opts?.refreshMargin;
 }
 
@@ -51,7 +61,7 @@ describe("SDKHttpClient per-instance refresh margin", () => {
 	let fx: CustodyFixture;
 
 	beforeEach(() => {
-		getTokenSpy.mockClear();
+		signerSpy.mockClear();
 		marginSpy.mockReset();
 		fx = makeCustodyFixture();
 		seedAgent(fx, AGENT_ID);
@@ -88,8 +98,8 @@ describe("SDKHttpClient per-instance refresh margin", () => {
 		await http.get("/agents", { operation: "poll" });
 
 		expect(marginSpy).toHaveBeenCalledTimes(1); // drawn once, not per request
+		expect(signerSpy).toHaveBeenCalledTimes(1); // one signer, built on first use
 		expect(marginOfCall(0)).toBe(90);
-		expect(marginOfCall(1)).toBe(90);
 	});
 
 	it("gives co-located instances distinct margins so they desynchronize", async () => {

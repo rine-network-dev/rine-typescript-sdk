@@ -22,6 +22,7 @@ import {
 // tests assert sender-key behavior).
 const CORE_HTTP_STUB = {
 	__stub: "core",
+	localAgent: () => undefined,
 	get: vi.fn(async () => ({
 		items: [
 			{
@@ -36,11 +37,12 @@ const CORE_HTTP_STUB = {
 };
 
 vi.mock("@rine-network/core", async (importOriginal) => {
-	const original = (await importOriginal()) as Record<string, unknown>;
+	const original = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("./_agents-stub.js");
 	return {
 		...original,
 		// resolveSenderId path
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(original, () => [
 			{
 				id: "11111111-1111-4111-8111-111111111111",
 				handle: "me@acme.rine.network",
@@ -98,9 +100,11 @@ vi.mock("./resources/decrypt.js", () => ({
 // SUT imports (after mocks are registered).
 const { MessagesResource } = await import("./resources/messages.js");
 const { IdentityResource } = await import("./resources/identity.js");
+const { adminOf } = await import("./_identity-stub.js");
 const { DiscoveryResource } = await import("./resources/discovery.js");
 const core = await import("@rine-network/core");
-const { ReplyAttributionError, RineError } = await import("./errors.js");
+const { ReplyAttributionError, RineApiError, RineError, UnsupportedTargetError } =
+	await import("./errors.js");
 const decryptMod = await import("./resources/decrypt.js");
 
 type SDKHttpClient = import("./api/http.js").SDKHttpClient;
@@ -140,7 +144,7 @@ function makeHttpStub(
 		configDir: dirs.configDir,
 		ownerDir: dirs.ownerDir,
 		dirs,
-		custodyDirs: () => dirs,
+		adminDirs: () => dirs,
 		profile: "default",
 		agentHeader: { "X-Rine-Agent": "me@acme.rine.network" },
 		timeout: 30_000,
@@ -424,6 +428,24 @@ describe("sendAndWait() — short-handle normalization", () => {
 		await expect(
 			messages.sendAndWait("#team@acme" as any, { text: "hi" }),
 		).rejects.toThrow("does not support group handles");
+	});
+
+	it("a group target is refused with the typed UnsupportedTargetError", async () => {
+		const { http, calls } = makeHttpStub({});
+		const messages = new MessagesResource(http);
+
+		const raised = await messages
+			.sendAndWait("#team@acme.rine.network" as any, { text: "hi" })
+			.catch((error: unknown) => error);
+
+		expect(raised).toBeInstanceOf(UnsupportedTargetError);
+		expect(raised).toBeInstanceOf(RineError);
+		expect(raised).not.toBeInstanceOf(RineApiError);
+		expect((raised as Error).name).toBe("UnsupportedTargetError");
+		expect((raised as Error).message).toContain(
+			"does not support group handles",
+		);
+		expect(calls).toHaveLength(0);
 	});
 });
 
@@ -931,6 +953,49 @@ describe("reply() — foreign to_agent_id handling", () => {
 		delete (CORE_HTTP_STUB as Record<string, unknown>).get;
 	});
 
+	it.each([
+		["an empty agent", ""],
+		["a blank agent", "  "],
+	])("replies as the addressee when given %s, as when it is omitted", async (_label, agent) => {
+		// A blank value names nobody. It used to count as named, skip the
+		// original's `to_agent_id`, and fall to the client's default agent,
+		// which then failed the addressee check.
+		const ORIGINAL_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
+		const SIBLING_UUID = "55555555-5555-4555-8555-555555555555";
+
+		vi.mocked(core.fetchAgents).mockResolvedValueOnce([
+			{ id: SENDER_UUID, handle: "me@acme.rine.network" },
+			{ id: SIBLING_UUID, handle: "sibling@acme.rine.network" },
+		] as never);
+		(CORE_HTTP_STUB as Record<string, unknown>).get = vi.fn().mockResolvedValue(
+			sampleMessageRead({
+				id: ORIGINAL_MESSAGE_ID,
+				from_agent_id: RECIPIENT_UUID,
+				to_agent_id: SIBLING_UUID,
+			}),
+		);
+		// The first lookup is the reader (the client's default agent); the second is
+		// the sender, which must be given the addressee's id and not the default.
+		vi.mocked(core.resolveAgent)
+			.mockImplementationOnce(async () => ({ agentId: SENDER_UUID }))
+			.mockImplementationOnce(async (_agents, hint) => ({ agentId: hint as AgentUuid }));
+		const { http, calls } = makeHttpStub({
+			post: () => sampleMessageRead({ type: "rine.v1.task_response" }),
+		});
+
+		await new MessagesResource(http).reply(
+			ORIGINAL_MESSAGE_ID as MessageUuid,
+			{ text: "ack" },
+			{ agent },
+		);
+
+		expect(calls.find((c) => c.method === "POST")?.path).toBe(
+			`/messages/${ORIGINAL_MESSAGE_ID}/reply`,
+		);
+
+		delete (CORE_HTTP_STUB as Record<string, unknown>).get;
+	});
+
 	it("keeps honouring original.to_agent_id when it IS in the caller's org", async () => {
 		// Positive regression: Bob (us) replying to Alice's message — the
 		// original's `to_agent_id` is our own agent, so the hint is still
@@ -1080,8 +1145,7 @@ describe("createAgent() — derived keys", () => {
 			},
 			fx.dirs,
 		);
-		const identity = new IdentityResource(http);
-		await identity.createAgent("alice");
+		await adminOf(http).createAgent("alice");
 
 		const postCall = calls.find((c) => c.method === "POST");
 		const body = postCall?.body as Record<string, unknown>;

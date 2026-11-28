@@ -14,15 +14,17 @@
  * the declarations in a leaf module and the dispatch above them is the only
  * arrangement with no cycle at all.
  *
- * Three of the SDK's refusals are minted by `rine-core` rather than declared
- * here — the two group-send guards and the group-identity refusal, each of
- * which exists once for the CLI, the MCP server and this SDK precisely so no
- * surface restates them. {@link RineError} recognises all three as its own;
- * `./errors-core-refusals.js` holds that mechanism and the reasoning behind it.
+ * Some of the SDK's refusals are minted by `rine-core` rather than declared
+ * here — the group-send guards, the group-identity refusal, the escrow, org and
+ * agent-id refusals, and the config-dir refusals, each of which exists once for
+ * the CLI, the MCP server and this SDK precisely so no surface restates them.
+ * {@link RineError} recognises all of them as its own, and {@link ConfigError} and
+ * {@link CryptoError} the ones their Python twins extend them for;
+ * `./errors-core-refusals.js` holds that table and the reasoning behind it.
  */
 
-import type { RevokedScope } from "@rine-network/core";
-import { isRineErrorInstance } from "./errors-core-refusals.js";
+import type { RevokedScope, RineErrorBody } from "@rine-network/core";
+import { SdkParent, isRineErrorInstance } from "./errors-core-refusals.js";
 
 // ---------------------------------------------------------------------------
 // Base classes
@@ -64,6 +66,13 @@ export class RineApiError extends RineError {
 	 * public shape of each one to carry a value only the HTTP layer ever knows.
 	 */
 	code?: string;
+
+	/**
+	 * The parsed error body, when the server sent a JSON object: whatever the
+	 * route put beside `error` and `detail`. Undefined for a non-JSON body or a
+	 * hand-built error. Set by `raiseForStatus` alongside {@link code}.
+	 */
+	body?: RineErrorBody;
 
 	constructor(
 		public readonly status: number,
@@ -189,8 +198,19 @@ export class APIConnectionError extends RineError {
 	}
 }
 
-/** Encryption or decryption failure. */
+/**
+ * Encryption or decryption failure. Also what `instanceof` answers true for the
+ * crypto refusals `rine-core` mints (an escrow gap, an org or agent-id mismatch,
+ * a downgrade, an MLS init in flight), as their Python twins are `CryptoError`s.
+ */
 export class CryptoError extends RineError {
+	static override [Symbol.hasInstance](
+		this: { prototype: object },
+		value: unknown,
+	): boolean {
+		return isRineErrorInstance(CryptoError, this, value, SdkParent.Crypto);
+	}
+
 	override cause?: unknown;
 
 	constructor(message: string, cause?: unknown) {
@@ -200,11 +220,38 @@ export class CryptoError extends RineError {
 	}
 }
 
-/** Missing or invalid SDK configuration. */
+/**
+ * Missing or invalid SDK configuration. Also what `instanceof` answers true for
+ * the configuration refusals `rine-core` mints (a refused project dir, an
+ * unreadable `identity.json`, an admin-tier request from an agent-only client),
+ * as their Python twins are `ConfigError`s.
+ */
 export class ConfigError extends RineError {
+	static override [Symbol.hasInstance](
+		this: { prototype: object },
+		value: unknown,
+	): boolean {
+		return isRineErrorInstance(ConfigError, this, value, SdkParent.Config);
+	}
+
 	constructor(message: string) {
 		super(message);
 		this.name = "ConfigError";
+	}
+}
+
+/**
+ * The target argument is not valid for this operation.
+ *
+ * Thrown client-side, before any request, when a verb is given a target it
+ * structurally cannot serve: a group passed to `sendAndWait`, which the 1:1
+ * `/messages/sync` endpoint does not support. The Python SDK's
+ * `UnsupportedTargetError` is the same class.
+ */
+export class UnsupportedTargetError extends RineError {
+	constructor(message: string) {
+		super(message);
+		this.name = "UnsupportedTargetError";
 	}
 }
 

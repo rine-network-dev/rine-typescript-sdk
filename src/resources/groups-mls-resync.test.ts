@@ -112,6 +112,7 @@ describe("GroupsResource.sync", () => {
       rowReaching("mls-latch"),
       expect.anything(),
       { "X-Rine-Agent": AGENT_ID },
+      "sdk-resume-admission",
     );
   });
 
@@ -133,7 +134,21 @@ describe("GroupsResource.sync", () => {
       rowReaching(null),
       expect.anything(),
       { "X-Rine-Agent": AGENT_ID },
+      "sdk-resume-admission",
     );
+  });
+
+  it.each([
+    "cli-resume-admission",
+    "sdk-resume-admission",
+    "tool-group-reclaim",
+    "none",
+  ] as const)("hands the recovery the %s repair it was asked for", async (repair) => {
+    const groups = new GroupsResource(makeHttp(null), makeMessages());
+
+    await groups.sync(GROUP_ID, { repair });
+
+    expect(recoverGroupMock.mock.calls[0]?.[5]).toBe(repair);
   });
 
   it("refuses when this client holds no local key material", async () => {

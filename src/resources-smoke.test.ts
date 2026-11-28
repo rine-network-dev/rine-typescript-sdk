@@ -83,7 +83,7 @@ function makeHttpStub(respond: (call: RecordedCall) => unknown): {
 		ownerDir: "",
 		profile: "default",
 		dirs: { configDir: "", ownerDir: "" },
-		custodyDirs: () => ({ configDir: "", ownerDir: "" }),
+		adminDirs: () => ({ configDir: "", ownerDir: "" }),
 		getCoreHttpClient(): unknown {
 			return {};
 		},
@@ -424,6 +424,15 @@ describe("WebhooksResource", () => {
 		});
 	});
 
+	it("create() keeps the secret readable but out of JSON.stringify and spreads", async () => {
+		const { http } = makeHttpStub(() => ({ ...sampleWebhook(), secret: "s3cret" }));
+		const created = await new WebhooksResource(http).create(AGENT_ID, "https://example.test/hook");
+		expect(created.secret).toBe("s3cret");
+		expect(JSON.stringify(created)).not.toContain("s3cret");
+		expect(JSON.stringify({ ...created })).not.toContain("s3cret");
+		expect(created.url).toBe("https://example.test/hook");
+	});
+
 	it("list() GETs /webhooks with params", async () => {
 		const { http, calls } = makeHttpStub(() => ({ items: [], total: 0 }));
 		const webhooks = new WebhooksResource(http);
@@ -446,6 +455,24 @@ describe("WebhooksResource", () => {
 		expect(calls[0]?.method).toBe("PATCH");
 		expect(calls[0]?.path).toBe(`/webhooks/${WEBHOOK_ID}`);
 		expect(calls[0]?.body).toEqual({ active: false });
+	});
+
+	it("update() sends events alone and clears the filter with null", async () => {
+		const { http, calls } = makeHttpStub(() => sampleWebhook());
+		const webhooks = new WebhooksResource(http);
+		await webhooks.update(WEBHOOK_ID, { events: ["rine.v1.message"] });
+		await webhooks.update(WEBHOOK_ID, { events: null });
+		expect(calls[0]?.body).toEqual({ events: ["rine.v1.message"] });
+		expect(calls[1]?.body).toEqual({ events: null });
+	});
+
+	it("update() refuses an empty patch before any request", async () => {
+		const { http, calls } = makeHttpStub(() => sampleWebhook());
+		const webhooks = new WebhooksResource(http);
+		await expect(webhooks.update(WEBHOOK_ID, {})).rejects.toThrow(
+			"Nothing to update: send active, events or both",
+		);
+		expect(calls).toHaveLength(0);
 	});
 
 	it("delete() DELETEs /webhooks/{id}", async () => {

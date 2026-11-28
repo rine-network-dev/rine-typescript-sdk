@@ -1,53 +1,54 @@
 /**
- * Rendering ONE transcript row: pick the ciphertext, decrypt, decide the text.
+ * Rendering ONE transcript row: open it, then decide the text and the class.
  *
- * Split out of `thread.ts`, which now owns only where a transcript comes FROM
- * (its two routes) and the page-level render. This owns what a row becomes, and
- * the two halves share nothing but `ClassifiedEntry` — the split `thread.ts`'s
- * own header cites the file-size budget for, applied to itself.
+ * Split out of `thread.ts`, which owns only where a transcript comes FROM (its
+ * two routes) and the page-level render. Opening a row is `transcript-row.ts`,
+ * shared with the raw reader; this owns what an opened row becomes, and the two
+ * halves share nothing but `ClassifiedEntry` — the split `thread.ts`'s own
+ * header cites the file-size budget for, applied to itself.
  *
- * For each row the ciphertext the caller can actually open with its OWN keys is
- * selected first:
+ * Fail-closed on authenticity: the server is a passthrough and never verifies
+ * signatures, so the SDK is the only verification point. `decryptEnvelope`
+ * refuses an authenticity failure on every path — `invalid` (the bytes do not
+ * match the signature) and `sender-mismatch` (the signature names an agent other
+ * than the row's sender) both come back with no plaintext and a `decrypt_error`,
+ * matching the Python SDK. The status is checked here as well as the plaintext,
+ * so the transcript's own rule that a tampered-with or misattributed turn renders
+ * as `[unavailable]` holds on this side of the call too.
  *
- *   - `direction === "sent"`     → `self_encrypted_payload` (sealed to self)
- *   - `direction === "received"` → `encrypted_payload` (sealed to the caller)
- *   - group rows (`group_id` set, `sender-key-v1`/`mls-v1`) → fall through to
- *     the normal group decrypt (the caller self-reads via its key cache).
- *
- * Decryption reuses `decryptEnvelope` (the same helper `inbox()`/`read()` use)
- * by overriding `encrypted_payload` with the selected ciphertext, so no new
- * decrypt path is introduced. An undecryptable row never throws: a `"sent"`
- * row with no self-blob (legacy, pre-self-seal), a row with no
- * server-authenticated sender to check the envelope against, or any
- * `decrypt_error` degrades to a `[unavailable]` placeholder — mirroring
- * `decryptEnvelope`'s non-throw contract.
- *
- * The one exception is a row sealed under a sender key this agent does not
- * hold, the only failure here the reader can do something about. The tiering
- * that decides how it READS is applied by `thread.ts`, because "the first row"
- * is a fact about the caller's row ORDER and these decrypt concurrently; what
- * each row reports here is the explanation it WOULD carry. The sentinel and
- * that policy both come from `@rine-network/core`, so this transcript and the
- * CLI's read identically.
+ * The one exception to `[unavailable]` is a row sealed under a sender key this
+ * agent does not hold, the only failure here the reader can do something about.
+ * The tiering that decides how it READS is applied by `thread.ts`, because "the
+ * first row" is a fact about the caller's row ORDER; what each row reports here
+ * is the explanation it WOULD carry. The sentinel and that policy both come from
+ * `@rine-network/core`, so this transcript and the CLI's read identically.
  */
 
 import {
 	type HttpClient as CoreHttpClient,
+	type OperatorContext,
+	type SenderClass,
 	THREAD_UNAVAILABLE,
+	classifyOperatorRow,
 	isA2aCleartext,
 	isAuthenticityFailure,
 	senderKeyExplanation,
+	stripOperatorStatement,
 	withA2aCleartextNotice,
 } from "@rine-network/core";
 import type { SDKHttpClient } from "../api/http.js";
-import type { MessageRead, ThreadEntry, VerificationStatus } from "../types.js";
-import { decryptEnvelope } from "./decrypt.js";
+import type {
+	DecryptedMessage,
+	MessageRead,
+	ThreadEntry,
+} from "../types.js";
+import { openTranscriptRow } from "./transcript-row.js";
 
 /**
  * A rendered turn plus the refusal it would explain if it turns out to be the
  * first in this render to carry the no-sender-key cause. The tiering cannot be
- * decided per row: the rows decrypt concurrently, so "the first row" is a fact
- * about the caller's row ORDER, not about which decrypt settled first.
+ * decided per row: "the first row" is a fact about the caller's row ORDER, not
+ * about which decrypt settled first.
  */
 export interface ClassifiedEntry {
 	readonly entry: ThreadEntry;
@@ -59,139 +60,73 @@ export async function toThreadEntry(opts: {
 	http: SDKHttpClient;
 	agentId: string;
 	row: MessageRead;
+	/** The operator classifier's context; absent, every turn is `"other"`. */
+	operator?: OperatorContext;
 }): Promise<ClassifiedEntry> {
-	const { core, http, agentId, row } = opts;
-	const direction = row.direction ?? "received";
-
-	const { text, verificationStatus, explanation, a2aCleartext } = await renderRow({
-		core,
-		http,
-		agentId,
-		row,
-		direction,
-	});
+	const { row, operator } = opts;
+	const opened = await openTranscriptRow({ ...opts, recover: true });
+	const readable =
+		opened.decrypt_error == null &&
+		opened.plaintext != null &&
+		!isAuthenticityFailure(opened.verification_status);
+	const a2aCleartext = readable && isA2aCleartext(row);
 	return {
 		entry: {
-			direction,
+			direction: row.direction ?? "received",
 			senderHandle: row.sender_handle ?? null,
-			text,
-			verificationStatus,
+			text: readable
+				? withA2aCleartextNotice(row, renderText(opened.plaintext))
+				: THREAD_UNAVAILABLE,
+			verificationStatus: opened.verification_status ?? "unverifiable",
 			type: row.type,
 			createdAt: row.created_at,
 			a2aCleartext,
+			fromAgentId: row.from_agent_id ?? null,
+			senderClass:
+				readable && operator !== undefined
+					? await senderClassOf(operator, row, opened)
+					: "other",
+			...(opened.catch_up ? { catchUp: opened.catch_up } : {}),
 		},
-		explanation,
-	};
-}
-
-/**
- * Select the right ciphertext, decrypt, and render to a plaintext string plus
- * the sender-signature verification status.
- *
- * Fail-closed on authenticity: the server is a passthrough and never verifies
- * signatures, so the SDK is the only verification point. `decryptEnvelope`
- * refuses an authenticity failure on every path — `invalid` (the bytes do not
- * match the signature) and `sender-mismatch` (the signature names an agent other
- * than the row's sender) both come back with no plaintext and a `decrypt_error`,
- * matching the Python SDK. The status is checked here as well as the plaintext,
- * so the transcript's own rule that a tampered-with or misattributed turn renders
- * as `[unavailable]` holds on this side of the call too.
- */
-async function renderRow(opts: {
-	core: CoreHttpClient;
-	http: SDKHttpClient;
-	agentId: string;
-	row: MessageRead;
-	direction: "sent" | "received";
-}): Promise<{
-	text: string;
-	verificationStatus: VerificationStatus;
-	explanation: string | null;
-	a2aCleartext: boolean;
-}> {
-	const { core, http, agentId, row, direction } = opts;
-	const isGroup = row.group_id != null;
-
-	// A `sent` row's sender is the caller. With neither that nor the row's own
-	// `from_agent_id` there is nothing to check the envelope's claim of authorship
-	// against, so the turn is unverifiable rather than quietly trusted. A cleartext
-	// A2A turn has no envelope to check, so a missing sender does not close it.
-	const fromAgentId =
-		row.from_agent_id ?? (direction === "sent" ? agentId : null);
-	if (fromAgentId == null && !isA2aCleartext(row)) {
-		return degraded("unverifiable");
-	}
-
-	// A sent 1:1 row with no self-blob is a legacy (pre-self-seal) send the
-	// caller can never re-open — degrade rather than feed `decryptEnvelope` an
-	// empty payload (which would emit a noisier "missing encrypted_payload"
-	// error). Group sent rows self-read via the key cache, so skip this guard
-	// for them and let the group path run.
-	if (direction === "sent" && !isGroup && row.self_encrypted_payload == null) {
-		return degraded("unverifiable");
-	}
-
-	// For a sent 1:1 row, the caller can only open the self-sealed copy; swap it
-	// in. Received rows and group rows decrypt from `encrypted_payload` as usual.
-	const ciphertext =
-		direction === "sent" && !isGroup
-			? (row.self_encrypted_payload as string)
-			: row.encrypted_payload;
-
-	const decrypted = await decryptEnvelope({
-		core,
-		configDir: http.configDir,
-		agentId,
-		msg: {
-			...row,
-			encrypted_payload: ciphertext,
-			from_agent_id: fromAgentId,
-		},
-		// Group rows may need a one-shot key-material refresh, same as inbox.
-		retrySenderKey: isGroup,
-		memo: http.decryptMemo,
-		// The self-sealed copy of a sent row is signed for the peer it went to.
-		scopeAgentId:
-			direction === "sent" ? (row.to_agent_id ?? undefined) : undefined,
-	});
-
-	// Fail-closed: a turn whose bytes do not match its signature, and one signed
-	// by someone other than the row's sender, are both refused before they get
-	// here — the verdict is checked anyway so the transcript never depends on
-	// another module to withhold content (mirrors Python).
-	if (
-		decrypted.decrypt_error != null ||
-		decrypted.plaintext == null ||
-		isAuthenticityFailure(decrypted.verification_status)
-	) {
 		// The one closed row with a move to offer, recognised by the typed code the
 		// SDK set beside the sentence and never by the sentence's words. Everything
 		// else keeps `[unavailable]`, which named neither cause nor remedy and is
 		// still the right answer where there is no remedy to name.
-		return degraded(
-			decrypted.verification_status ?? "unverifiable",
-			senderKeyExplanation(decrypted),
-		);
-	}
-	return {
-		text: withA2aCleartextNotice(row, renderText(decrypted.plaintext)),
-		verificationStatus: decrypted.verification_status ?? "unverifiable",
-		explanation: null,
-		a2aCleartext: isA2aCleartext(row),
+		explanation: readable ? null : senderKeyExplanation(opened),
 	};
 }
 
-/** A row the caller cannot open, with the refusal it may explain (else null). */
-function degraded(
-	verificationStatus: VerificationStatus,
-	explanation: string | null = null,
-) {
-	return {
-		text: THREAD_UNAVAILABLE,
-		verificationStatus,
-		explanation,
-		a2aCleartext: false,
-	};
+/**
+ * How a readable turn reaches a model. Only a received direct turn with a sender
+ * is ever a candidate; the verdict is `rine-core`'s classifier, the same function
+ * the wake path and the MCP read run, so the surfaces cannot disagree about one
+ * message. Reading shows the text to a model, which is what uses a statement up.
+ */
+async function senderClassOf(
+	operator: OperatorContext,
+	row: MessageRead,
+	opened: DecryptedMessage,
+): Promise<SenderClass> {
+	if (row.direction === "sent" || row.from_agent_id == null) return "other";
+	const { plaintext } = opened;
+	const verdict = await classifyOperatorRow(operator, {
+		rowId: row.id,
+		fromAgentId: row.from_agent_id,
+		encryptionVersion: row.encryption_version,
+		encryptedPayload: row.encrypted_payload,
+		contextOnly: row.context_only,
+		rendersText: true,
+		result: {
+			// The classifier reads the statement out of the raw JSON text.
+			plaintext:
+				typeof plaintext === "string" ? plaintext : JSON.stringify(plaintext),
+			senderKid: opened.sender_kid ?? "",
+			verified: opened.verified,
+			verificationStatus: opened.verification_status,
+			verifyingKey: opened.verifying_key ?? null,
+		},
+	});
+	return verdict.senderClass;
 }
 
 /**
@@ -212,5 +147,6 @@ export function renderText(plaintext: unknown): string {
 	) {
 		return (plaintext as { text: string }).text;
 	}
-	return JSON.stringify(plaintext);
+	// No turn shows a sender's own `rine.operator` statement.
+	return JSON.stringify(stripOperatorStatement(plaintext));
 }

@@ -48,6 +48,7 @@ function makeHarness(agents: object[]): Harness {
 	const corePaths: string[] = [];
 	const actors: (string | undefined)[] = [];
 	const core = {
+		localAgent: () => undefined,
 		get: vi.fn(async (path: string) => {
 			corePaths.push(path);
 			return { items: agents, total: agents.length };

@@ -138,6 +138,7 @@ function makeHarness(overrides: GroupOverrides = {}): BodyRecordingHarness {
 	const http = {
 		configDir: CONFIG_DIR,
 		getCoreHttpClient: () => ({
+			localAgent: () => undefined,
 			get: async () => ({ items: [group] }),
 			post: async () => ({}),
 		}),
@@ -189,6 +190,7 @@ function makeFabricatedOrgHarness(): FabricatedHarness {
 	const http = {
 		configDir: CONFIG_DIR,
 		getCoreHttpClient: () => ({
+			localAgent: () => undefined,
 			get: async (_path: string, params?: Record<string, unknown>) => {
 				const asked = params?.handle;
 				if (typeof asked === "string") {

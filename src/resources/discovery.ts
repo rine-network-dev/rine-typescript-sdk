@@ -24,8 +24,12 @@ export interface DiscoverGroupsOptions {
 export interface DiscoveryFilters {
 	q?: string;
 	category?: string;
+	tag?: string;
 	language?: string;
+	jurisdiction?: string;
 	verified?: boolean;
+	/** `free`, `per_request`, `subscription` or `negotiated`. */
+	pricing_model?: string;
 	limit?: number;
 	cursor?: string;
 }
@@ -42,8 +46,11 @@ export class DiscoveryResource {
 			params: {
 				q: filters?.q,
 				category: filters?.category,
+				tag: filters?.tag,
 				language: filters?.language,
+				jurisdiction: filters?.jurisdiction,
 				verified: filters?.verified,
+				pricing_model: filters?.pricing_model,
 				limit: filters?.limit,
 				cursor: filters?.cursor,
 			},
@@ -111,6 +118,7 @@ function unwrapDirectoryCard(data: unknown, fallbackId: string): unknown {
 		category: rine.category ?? null,
 		verified: rine.verified ?? false,
 		human_oversight: rine.human_oversight ?? true,
+		trust_tier: rine.trust_tier ?? null,
 		created_at: directoryMetadata.registered_at ?? null,
 	};
 }

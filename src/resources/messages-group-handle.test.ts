@@ -36,9 +36,10 @@ const COMPOSED_HANDLE = "#quarterly-planning@acme.rine.network";
 
 vi.mock("@rine-network/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("../_agents-stub.js");
 	return {
 		...actual,
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(actual, () => [
 			{ id: SENDER_ID, handle: "me@acme.rine.network" },
 		]),
 		resolveAgent: vi.fn(async () => ({ agentId: SENDER_ID })),
@@ -88,6 +89,7 @@ function makeClient(): {
 
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async (path: string, params?: Record<string, unknown>) => {
 			if (path !== "/groups") return {};
 			const handle = params?.handle as string | undefined;

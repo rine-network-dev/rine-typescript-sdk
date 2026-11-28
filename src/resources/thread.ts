@@ -28,6 +28,7 @@
 
 import {
 	type HttpClient as CoreHttpClient,
+	type OperatorContext,
 	type ThreadRef,
 	conversationTranscriptPath,
 	groupTranscriptPath,
@@ -35,7 +36,7 @@ import {
 } from "@rine-network/core";
 import { actingAgentHeader } from "../api/acting-agent.js";
 import type { SDKHttpClient } from "../api/http.js";
-import type { ThreadEntry } from "../types.js";
+import type { MessageRead, ThreadEntry } from "../types.js";
 import { ConversationMessagesPageSchema } from "../types.js";
 import { resolveGroupRef } from "./groups-resolve.js";
 import { toThreadEntry } from "./thread-row.js";
@@ -74,9 +75,8 @@ export async function transcriptPath(
 	return groupTranscriptPath(group.id);
 }
 
-export interface FetchThreadOptions {
+export interface FetchRowsOptions {
 	readonly http: SDKHttpClient;
-	readonly core: CoreHttpClient;
 	readonly agentId: string;
 	/**
 	 * The transcript's route, from {@link transcriptPath}. A route rather than
@@ -86,25 +86,30 @@ export interface FetchThreadOptions {
 	readonly path: string;
 	/**
 	 * The acting agent as the caller spelled it — name, handle or UUID — for the
-	 * `X-Rine-Agent` override. `agentId` above is the same agent resolved, and
-	 * is what decrypts; this is what the header says.
+	 * `X-Rine-Agent` override. `agentId` is the same agent resolved, and is what
+	 * decrypts; this is what the header says.
 	 */
 	readonly agent?: string;
 	readonly limit?: number;
 	readonly signal?: AbortSignal;
 }
 
-/**
- * Fetch the both-sided transcript, decrypt each row with the caller's own keys,
- * and return an ordered, role-tagged rendering. Never throws on an
- * undecryptable row.
- */
-export async function fetchThread(
-	opts: FetchThreadOptions,
-): Promise<ThreadEntry[]> {
-	const { http, core, agentId, path, agent, limit, signal } = opts;
-	const actorHeader = actingAgentHeader(agent, agentId);
+export interface FetchThreadOptions extends FetchRowsOptions {
+	readonly core: CoreHttpClient;
+	/** The operator classifier's context; absent, every turn is `"other"`. */
+	readonly operator?: OperatorContext;
+}
 
+/**
+ * The transcript's rows, still sealed, oldest to newest. The one fetch behind
+ * both readers of a transcript: {@link fetchThread} renders them, and
+ * `conversation-reads.ts` hands them back decrypted.
+ */
+export async function fetchTranscriptRows(
+	opts: FetchRowsOptions,
+): Promise<MessageRead[]> {
+	const { http, agentId, path, agent, limit, signal } = opts;
+	const actorHeader = actingAgentHeader(agent, agentId);
 	const raw = await http.get<unknown>(path, {
 		params: { limit },
 		// One definition, in `api/acting-agent.ts`: a name and a handle both go
@@ -119,7 +124,19 @@ export async function fetchThread(
 	// Either endpoint returns `{ messages, truncated }` — the both-sided
 	// transcript, ascending — NOT a cursor page. Parse that shape
 	// directly (`truncated` is currently informational and not surfaced).
-	const page = ConversationMessagesPageSchema.parse(raw);
+	return ConversationMessagesPageSchema.parse(raw).messages;
+}
+
+/**
+ * Fetch the both-sided transcript, decrypt each row with the caller's own keys,
+ * and return an ordered, role-tagged rendering. Never throws on an
+ * undecryptable row.
+ */
+export async function fetchThread(
+	opts: FetchThreadOptions,
+): Promise<ThreadEntry[]> {
+	const { http, core, agentId, operator } = opts;
+	const rows = await fetchTranscriptRows(opts);
 
 	// 🔴 One row at a time, deliberately. Every row of a group render opens
 	// against one ratchet in one state file, so a concurrent map made one
@@ -132,8 +149,16 @@ export async function fetchThread(
 	// recovery: one scan for the whole render instead of one per row. The Python
 	// client has always rendered this way.
 	const classified: Awaited<ReturnType<typeof toThreadEntry>>[] = [];
-	for (const row of page.messages) {
-		classified.push(await toThreadEntry({ core, http, agentId, row }));
+	for (const row of rows) {
+		classified.push(
+			await toThreadEntry({
+				core,
+				http,
+				agentId,
+				row,
+				...(operator !== undefined ? { operator } : {}),
+			}),
+		);
 	}
 	// One call to `thread()` is one render, so the explainer is created, spent
 	// and dropped here — never at module scope, where the second transcript of a

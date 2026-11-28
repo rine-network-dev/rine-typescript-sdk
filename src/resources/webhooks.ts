@@ -2,7 +2,7 @@
  * Webhooks resource — create, list, update, delete, deliveries.
  *
  * `create()` takes the required `agentId` + optional `events` list per the
- * server schema; `update()` accepts only the `active` toggle.
+ * server schema; `update()` takes `active`, `events` or both.
  */
 
 import { parse, parseCursorPage } from "../api/adapters.js";
@@ -13,7 +13,7 @@ import {
 	WebhookJobSummarySchema,
 	WebhookReadSchema,
 } from "../types.js";
-import type { AgentUuid, WebhookUuid } from "../types.js";
+import type { AgentUuid, WebhookCreated, WebhookUuid } from "../types.js";
 
 // ---------------------------------------------------------------------------
 // WebhooksResource
@@ -40,7 +40,10 @@ export class WebhooksResource {
 			signal: opts.signal,
 			operation: "webhooksCreate",
 		});
-		return parse(WebhookCreatedSchema, raw);
+		const { secret, ...rest } = parse(WebhookCreatedSchema, raw);
+		// Non-enumerable, like the funnel hook's secret: readable as `.secret`,
+		// absent from JSON.stringify, a spread and a log line.
+		return Object.defineProperty(rest, "secret", { value: secret }) as WebhookCreated;
 	}
 
 	async list(
@@ -62,19 +65,28 @@ export class WebhooksResource {
 	}
 
 	/**
-	 * Toggle a webhook's active flag.
+	 * Change a webhook's `active` flag, its `events` filter, or both.
 	 *
-	 * Body restricted to `{active}` per server schema.
+	 * `events: null` or `[]` clears the filter. An empty patch is refused
+	 * before any request.
 	 */
 	async update(
 		id: WebhookUuid,
-		opts: { active: boolean; signal?: AbortSignal },
+		opts: {
+			active?: boolean;
+			events?: readonly string[] | null;
+			signal?: AbortSignal;
+		},
 	) {
-		const raw = await this.http.patch<unknown>(
-			`/webhooks/${id}`,
-			{ active: opts.active },
-			{ signal: opts.signal, operation: "webhooksUpdate" },
-		);
+		const body: Record<string, unknown> = {};
+		if (opts.active !== undefined) body.active = opts.active;
+		if (opts.events !== undefined) body.events = opts.events;
+		if (Object.keys(body).length === 0)
+			throw new TypeError("Nothing to update: send active, events or both");
+		const raw = await this.http.patch<unknown>(`/webhooks/${id}`, body, {
+			signal: opts.signal,
+			operation: "webhooksUpdate",
+		});
 		return parse(WebhookReadSchema, raw);
 	}
 

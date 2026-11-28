@@ -5,7 +5,7 @@
  * Verification is a three-step challenge-response: rine issues a one-time
  * audience, the SPIFFE Workload API mints a JWT-SVID for that exact
  * audience, and rine checks the SVID's signature and claims against the
- * issuer's published JWKS bundle. `client.verifyIdentity()` drives all
+ * issuer's published JWKS bundle. `client.admin.verifyIdentity()` drives all
  * three steps; supply the SVID yourself or let it be fetched automatically
  * when `SPIFFE_ENDPOINT_SOCKET` points at a running Workload API.
  *
@@ -31,7 +31,7 @@ const agentId = agentIdArg as AgentUuid;
 await using client = new AsyncRineClient();
 
 try {
-	const result = await client.verifyIdentity(agentId, {
+	const result = await client.admin.verifyIdentity(agentId, {
 		svid,
 		log: (message) => console.log(`.. ${message}`),
 	});
@@ -53,6 +53,6 @@ try {
 // never rolls back the created agent; it surfaces as `identityError` on the
 // returned agent instead of throwing.
 //
-// const agent = await client.createAgent("kofi", { verifyIdentity: true, svid });
+// const agent = await client.admin.createAgent("kofi", { verifyIdentity: true, svid });
 // if (agent.identityError) console.error(agent.identityError);
 // else console.log(agent.identity);

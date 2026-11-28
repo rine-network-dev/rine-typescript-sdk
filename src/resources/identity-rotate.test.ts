@@ -1,17 +1,25 @@
 import * as fs from "node:fs";
 import {
+	DEFAULT_PROFILE,
+	OpTier,
+	Tier,
 	agentKeysFromDerived,
 	deriveAgent,
 	loadAgentKeys,
 	mlsStoreRoot,
+	createTierTokenFn,
+	operationByCli,
+	requestScope,
+	routeTier,
 } from "@rine-network/core";
 import {
 	type CustodyFixture,
+	FIXTURE_ORG_ID,
 	makeCustodyFixture,
 	publishedKeys,
 	seedAgent,
 } from "@rine-network/core/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AGENT_ID,
 	type CorePost,
@@ -24,6 +32,8 @@ import { IdentityResource } from "./identity.js";
 // rotateKeys
 // ---------------------------------------------------------------------------
 
+const SIBLING_ID = "22222222-2222-4222-8222-222222222222" as typeof AGENT_ID;
+
 describe("IdentityResource.rotateKeys", () => {
 	let fx: CustodyFixture;
 
@@ -32,6 +42,68 @@ describe("IdentityResource.rotateKeys", () => {
 	});
 	afterEach(() => {
 		fx.cleanup();
+	});
+
+	it("signs as the tier the operation catalog gives `keys rotate`", async () => {
+		seedAgent(fx, AGENT_ID);
+		const { http, posts } = makeHttpStub(fx, {
+			keysResponse: publishedKeys(AGENT_ID),
+		});
+
+		await new IdentityResource(http).rotateKeys(AGENT_ID);
+
+		const post = posts[0];
+		const forced = (post?.opts as { tier?: Tier } | undefined)?.tier;
+		const signedAs = forced ?? routeTier("POST", post?.path ?? "");
+		const catalog = operationByCli("keys rotate")?.tier;
+		expect(catalog).toBe(OpTier.Agent);
+		expect(signedAs).toBe(Tier.Agent);
+	});
+
+	it.each([
+		["the dir's own agent", AGENT_ID, `agent:${AGENT_ID}`] as const,
+		["a sibling whose keys this dir does not hold", SIBLING_ID, `org:${FIXTURE_ORG_ID}`],
+	])("signs the rotation of %s as the principal that can answer it", async (_label, target, signer) => {
+		seedAgent(fx, AGENT_ID, { profile: DEFAULT_PROFILE });
+		const { http } = makeHttpStub(fx, { keysResponse: publishedKeys(target) });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_url: string, init: RequestInit) => {
+				const jws = new URLSearchParams(init.body as string).get("client_assertion") as string;
+				const sub = JSON.parse(Buffer.from(jws.split(".")[1] as string, "base64url").toString()).sub;
+				return Response.json({ access_token: sub, expires_in: 900 });
+			}),
+		);
+		vi.stubEnv("RINE_TOKEN", "");
+		const tokenFn = createTierTokenFn(fx.dirs, "https://api.test").tokenFn;
+		// Who signs the POST is decided before the rotated leaf files land on disk.
+		const signedBy: string[] = [];
+		const post = http.post.bind(http);
+		http.post = async (path, body, opts) => {
+			const scope = requestScope("POST", path, opts?.extraHeaders ?? {});
+			signedBy.push(await tokenFn(false, scope));
+			return post(path, body, opts);
+		};
+
+		await new IdentityResource(http).rotateKeys(target);
+
+		expect(signedBy).toEqual([signer]);
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+	});
+
+	it("an agent-only client never reads the owner dir root to rotate", async () => {
+		seedAgent(fx, AGENT_ID);
+		const { http } = makeHttpStub(fx, {
+			keysResponse: publishedKeys(AGENT_ID),
+		});
+		const agentOnly = Object.create(http, {
+			dirs: { value: { configDir: fx.dirs.configDir, agentOnly: true } },
+		});
+
+		await expect(
+			new IdentityResource(agentOnly).rotateKeys(AGENT_ID),
+		).rejects.toThrow(/cannot create an agent or rotate its keys/);
 	});
 
 	it("reads the current generation, posts generation-1 keys, and overwrites on-disk keys", async () => {

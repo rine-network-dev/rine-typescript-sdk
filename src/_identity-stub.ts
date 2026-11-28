@@ -2,18 +2,23 @@
 // (see tsconfig.build.json, `src/_*.ts`).
 import { deriveBranch, deriveOrg } from "@rine-network/core";
 import { type CustodyFixture, FIXTURE_ROOT } from "@rine-network/core/testing";
-import type { SDKHttpClient } from "./api/http.js";
+import { AdminClient } from "./admin.js";
+import type { GetOptions, SDKHttpClient } from "./api/http.js";
+import { IdentityResource } from "./resources/identity.js";
 import type { AgentUuid } from "./types.js";
+
+/** The request options the resource passes that these suites inspect. */
+type CallOpts = Pick<GetOptions, "signal" | "operation" | "extraHeaders">;
 
 export interface PostCall {
 	path: string;
 	body: unknown;
-	opts: { signal?: AbortSignal; operation?: string } | undefined;
+	opts: CallOpts | undefined;
 }
 
 export interface GetCall {
 	path: string;
-	opts: { signal?: AbortSignal; operation?: string } | undefined;
+	opts: CallOpts | undefined;
 }
 
 export interface CorePost {
@@ -80,7 +85,7 @@ export function makeHttpStub(
 		get dirs() {
 			return dirs;
 		},
-		custodyDirs() {
+		adminDirs() {
 			return dirs;
 		},
 		get profile() {
@@ -124,6 +129,11 @@ export function sampleAgentRead(
 		created_at: "2026-04-11T12:00:00Z",
 		...overrides,
 	};
+}
+
+/** `client.admin` over a stub transport, wired to an identity resource the way `RineClient` wires it. */
+export function adminOf(http: SDKHttpClient): AdminClient {
+	return new AdminClient(http, new IdentityResource(http));
 }
 
 /** The fixture org's `main` branch, used to derive the expected leaf keys. */

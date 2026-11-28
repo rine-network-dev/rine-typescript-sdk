@@ -21,6 +21,7 @@
 import { parse, parseCursorPage } from "../api/adapters.js";
 import { GroupIdentityMismatchError } from "../errors.js";
 import { admittedAgentIds } from "./groups-admission.js";
+import { actingHeaders } from "./acting-headers.js";
 import type { SDKHttpClient } from "../api/http.js";
 import {
 	GroupMemberSchema,
@@ -65,6 +66,7 @@ import {
 } from "./groups-resolve.js";
 import { syncMlsState } from "./groups-mls-resync.js";
 import type { GroupRecoveryResult } from "./groups-mls-resync.js";
+import type { UnfoundedGroupRepair } from "@rine-network/core";
 import { leaveGroup } from "./groups-leave.js";
 import { removeGroupMember } from "./groups-removal.js";
 import type { GroupRemovalResult } from "./groups-removal.js";
@@ -144,6 +146,8 @@ export interface GroupUpdateOptions {
 	enrollment?: "open" | "closed" | "majority" | "unanimity";
 	visibility?: "public" | "private";
 	voteDurationHours?: number;
+	/** Agent to act as; sent as `X-Rine-Agent`. */
+	agent?: string;
 	signal?: AbortSignal;
 }
 
@@ -164,9 +168,11 @@ export class GroupsResource {
 		private readonly onUnseated?: UnseatedHook,
 	) {}
 
-	async list() {
+	async list(opts: { agent?: string; signal?: AbortSignal } = {}) {
 		const raw = await this.http.get<unknown>("/groups", {
+			signal: opts.signal,
 			operation: "groupsList",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 		return parseCursorPage(GroupReadSchema, raw);
 	}
@@ -292,12 +298,31 @@ export class GroupsResource {
 			typeof nameOrOpts === "string"
 				? { name: nameOrOpts, opts: maybeOpts }
 				: { name: nameOrOpts.name, opts: nameOrOpts };
+		const options = requireCreateOptions(opts);
 		return await createGroup(
 			this.http,
-			() => this.mlsContext(),
+			() => this.mlsContext(undefined, options.agent),
 			name,
-			requireCreateOptions(opts),
+			options,
+			await this.actor(options.agent, options.signal),
 		);
+	}
+
+	/**
+	 * The request options that name the per-call `agent` as the actor: its
+	 * `X-Rine-Agent` header, or nothing when the caller named nobody.
+	 */
+	private async actor(
+		agent: string | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<{ extraHeaders?: Record<string, string> }> {
+		if (agent === undefined) return {};
+		const headers = await actingHeaders(
+			this.messages,
+			this.http.getCoreHttpClient({ signal }),
+			agent,
+		);
+		return headers === undefined ? {} : { extraHeaders: headers };
 	}
 
 	/**
@@ -327,16 +352,20 @@ export class GroupsResource {
 	 * `resumeMlsAdmission` — spend it. Their exposure is the caller's own gap
 	 * between `resolveRef` and the verb, which a post-mutation read's is not.
 	 */
-	private mlsContext(known?: GroupRead): GroupMlsContext | null {
+	private mlsContext(
+		known?: GroupRead,
+		agent?: string,
+	): GroupMlsContext | null {
 		if (!this.http.configDir || !this.messages) return null;
 		return {
 			http: this.http,
 			messages: this.messages,
+			agent,
 			onUnseated: this.onUnseated,
 			getGroup: (groupId, signal) =>
 				known !== undefined && sameGroupId(known.id, groupId)
 					? Promise.resolve(known)
-					: this.get(groupId, { signal }),
+					: this.get(groupId, { signal, agent }),
 		};
 	}
 
@@ -354,10 +383,14 @@ export class GroupsResource {
 	 *
 	 * @throws {GroupIdentityMismatchError} The response names another group.
 	 */
-	async get(groupId: GroupUuid, opts: { signal?: AbortSignal } = {}) {
+	async get(
+		groupId: GroupUuid,
+		opts: { agent?: string; signal?: AbortSignal } = {},
+	) {
 		const raw = await this.http.get<unknown>(`/groups/${groupId}`, {
 			signal: opts.signal,
 			operation: "groupsGet",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 		const group = parse(GroupReadSchema, raw);
 		// UUIDs compare case-insensitively, as `pickRefusal` does downstream.
@@ -385,6 +418,7 @@ export class GroupsResource {
 		const raw = await this.http.patch<unknown>(`/groups/${groupId}`, body, {
 			signal: opts.signal,
 			operation: "groupsUpdate",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 		return parse(GroupReadSchema, raw);
 	}
@@ -392,11 +426,12 @@ export class GroupsResource {
 	/** Delete a group (owner only). */
 	async delete(
 		groupId: GroupUuid,
-		opts: { signal?: AbortSignal } = {},
+		opts: { agent?: string; signal?: AbortSignal } = {},
 	): Promise<void> {
 		await this.http.delete(`/groups/${groupId}`, {
 			signal: opts.signal,
 			operation: "groupsDelete",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 	}
 
@@ -446,23 +481,25 @@ export class GroupsResource {
 	 */
 	async join(
 		groupId: GroupUuid,
-		opts: { message?: string; signal?: AbortSignal } = {},
+		opts: { message?: string; agent?: string; signal?: AbortSignal } = {},
 	): Promise<JoinResult> {
 		const body: Record<string, unknown> = {};
 		if (opts.message !== undefined) body["message"] = opts.message;
+		const actor = await this.actor(opts.agent, opts.signal);
 		let res: { status: number; body: unknown };
 		try {
 			res = await this.http.postWithStatus<unknown>(
 				`/groups/${groupId}/join`,
 				body,
-				{ signal: opts.signal, operation: "groupsJoin" },
+				{ signal: opts.signal, operation: "groupsJoin", ...actor },
 			);
 		} catch (err) {
-			const ctx = this.mlsContext();
+			const ctx = this.mlsContext(undefined, opts.agent);
 			const seated =
 				ctx &&
 				(await memberAlreadySeated(ctx, groupId, opts.signal, err, async () =>
-					(await this.members(groupId)).items,
+					(await this.members(groupId, { agent: opts.agent, signal: opts.signal }))
+						.items,
 				));
 			if (!seated) throw err;
 			return { status: "joined", member: seated } as JoinResult;
@@ -482,7 +519,7 @@ export class GroupsResource {
 		// exception, which is why this line is awaited and not caught: a refusal
 		// for this group throws out of `join()`. See the docstring above; do not
 		// re-wrap this in a `.catch()`.
-		const ctx = this.mlsContext();
+		const ctx = this.mlsContext(undefined, opts.agent);
 		if (ctx) await establishJoinedMls(ctx, groupId, opts.signal);
 		return { status: "joined", member } as JoinResult;
 	}
@@ -500,13 +537,13 @@ export class GroupsResource {
 	 * `closed` it mints an invitation the agent can spend, and on `open` it
 	 * mints none because none is needed. On `majority` and `unanimity` it
 	 * NOMINATES: the row it files is a pending join request the group's
-	 * electorate decides, the entry comes back `nominated`, and nobody is
-	 * seated by it — the vote is the sole seating decision, and it may deny
-	 * them. No ratchet-tree leaf is minted for a nomination either; the
-	 * approving vote mints it, so `report.mls` is absent there.
-	 * A nominee still gets the notification DM and still appears in their own
-	 * `listInvites()`, because they have to see the nomination to consent to
-	 * it by calling `join()`.
+	 * electorate decides, the entry comes back `nominated` (`invited` where the
+	 * inviter's own approval already carried it, so no vote is left), and nobody
+	 * is seated by it. No leaf is minted for a nomination, carried or not: a later
+	 * carrying vote seats the member, and one carried at filing has no vote, so
+	 * its leaf comes from the nominee's own (external) join. `report.mls` is absent.
+	 * A nominee still gets the notification DM and appears in their own
+	 * `listInvites()`: they must see the nomination to consent by calling `join()`.
 	 */
 	invite(
 		group: GroupSelector,
@@ -518,7 +555,7 @@ export class GroupsResource {
 		agentIds: readonly AgentUuid[],
 		opts?: InviteOptions,
 	): Promise<GroupInviteReport>;
-	invite(
+	async invite(
 		group: GroupSelector,
 		target: AgentUuid | readonly AgentUuid[],
 		opts?: InviteOptions,
@@ -533,10 +570,11 @@ export class GroupsResource {
 		// electorate has not voted on. The record is still accepted, so a caller
 		// holding one need not unwrap it — it buys the fresh row regardless.
 		const { id: groupId } = selectGroup(group);
-		const ctx = this.mlsContext();
+		const ctx = this.mlsContext(undefined, opts?.agent);
+		const actor = await this.actor(opts?.agent, opts?.signal);
 		return Array.isArray(target)
-			? inviteMany(ctx, this.http, groupId, target, opts)
-			: inviteOne(ctx, this.http, groupId, target as AgentUuid, opts);
+			? inviteMany(ctx, this.http, groupId, target, opts, actor)
+			: inviteOne(ctx, this.http, groupId, target as AgentUuid, opts, actor);
 	}
 
 	/**
@@ -612,9 +650,14 @@ export class GroupsResource {
 		);
 	}
 
-	async members(groupId: GroupUuid) {
+	async members(
+		groupId: GroupUuid,
+		opts: { agent?: string; signal?: AbortSignal } = {},
+	) {
 		const raw = await this.http.get<unknown>(`/groups/${groupId}/members`, {
+			signal: opts.signal,
 			operation: "groupsMembers",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 		return parseCursorPage(GroupMemberSchema, raw);
 	}
@@ -643,11 +686,16 @@ export class GroupsResource {
 	 */
 	async listRequests(
 		groupId: GroupUuid,
-		opts: { outstanding?: OutstandingFilter; signal?: AbortSignal } = {},
+		opts: {
+			outstanding?: OutstandingFilter;
+			agent?: string;
+			signal?: AbortSignal;
+		} = {},
 	): Promise<readonly JoinRequestRead[]> {
 		const raw = await this.http.get<unknown>(`/groups/${groupId}/requests`, {
 			signal: opts.signal,
 			operation: "groupsListRequests",
+			...(await this.actor(opts.agent, opts.signal)),
 			...(opts.outstanding === undefined
 				? {}
 				: { params: { outstanding: opts.outstanding } }),
@@ -672,9 +720,13 @@ export class GroupsResource {
 	 * `status` — an invitation is spendable now, a nomination is waiting on the
 	 * group's electorate and may be denied.
 	 */
-	async listInvites(): Promise<readonly JoinRequestRead[]> {
+	async listInvites(
+		opts: { agent?: string; signal?: AbortSignal } = {},
+	): Promise<readonly JoinRequestRead[]> {
 		const raw = await this.http.get<unknown>("/groups/invites", {
+			signal: opts.signal,
 			operation: "groupsListInvites",
+			...(await this.actor(opts.agent, opts.signal)),
 		});
 		const page = parseCursorPage(JoinRequestReadSchema, raw);
 		return page.items;
@@ -703,10 +755,10 @@ export class GroupsResource {
 	 */
 	async resumeMlsAdmission(
 		group: GroupSelector,
-		opts: { signal?: AbortSignal; reclaim?: boolean } = {},
+		opts: { signal?: AbortSignal; reclaim?: boolean; agent?: string } = {},
 	): Promise<MlsAdmissionResult> {
 		const { id: groupId, row } = selectGroup(group);
-		const ctx = this.mlsContext(row);
+		const ctx = this.mlsContext(row, opts.agent);
 		if (!ctx) {
 			throw new Error(
 				`Cannot resume the MLS admission for group ${groupId}: this client ` +
@@ -743,10 +795,14 @@ export class GroupsResource {
 	 */
 	async sync(
 		group: GroupSelector,
-		opts: { signal?: AbortSignal } = {},
+		opts: {
+			signal?: AbortSignal;
+			agent?: string;
+			repair?: UnfoundedGroupRepair;
+		} = {},
 	): Promise<GroupRecoveryResult> {
 		const { id: groupId, row } = selectGroup(group);
-		const ctx = this.mlsContext(row);
+		const ctx = this.mlsContext(row, opts.agent);
 		if (!ctx) {
 			// Not "MLS group": this guard stands in front of BOTH regimes, and it
 			// runs before the `GET /groups/{id}` that says which one this is — so
@@ -758,7 +814,7 @@ export class GroupsResource {
 					`that holds it.`,
 			);
 		}
-		return await syncMlsState(ctx, groupId, opts.signal);
+		return await syncMlsState(ctx, groupId, opts.signal, opts.repair);
 	}
 
 	/**
@@ -794,6 +850,7 @@ export class GroupsResource {
 		group: GroupSelector,
 		requestId: string,
 		choice: "approve" | "deny",
+		opts: { agent?: string; signal?: AbortSignal } = {},
 	) {
 		// 🔴 The resolved row is NOT spent here either, for the same reason as
 		// {@link invite}: the read below happens after the vote POST.
@@ -810,7 +867,7 @@ export class GroupsResource {
 		let captureFailed = false;
 		if (choice === "approve" && this.http.configDir && this.messages) {
 			try {
-				const reqs = await this.listRequests(groupId);
+				const reqs = await this.listRequests(groupId, opts);
 				applicantId = reqs.find((r) => r.id === requestId)?.agent_id as
 					AgentUuid | undefined;
 			} catch (err) {
@@ -827,7 +884,11 @@ export class GroupsResource {
 		const raw = await this.http.post<unknown>(
 			`/groups/${groupId}/requests/${requestId}/vote`,
 			{ vote: choice },
-			{ operation: "groupsVote" },
+			{
+				signal: opts.signal,
+				operation: "groupsVote",
+				...(await this.actor(opts.agent, opts.signal)),
+			},
 		);
 		const result = parse(VoteResponseSchema, raw);
 
@@ -847,7 +908,7 @@ export class GroupsResource {
 		// Welcome were minted as part of this vote" for a vote that minted
 		// nothing — a sender-key group has no tree, and an admission whose
 		// commit landed can still skip an agent whose KeyPackage pool was empty.
-		const ctx = this.mlsContext();
+		const ctx = this.mlsContext(undefined, opts.agent);
 		let mlsSeated: boolean | undefined;
 		// Admitted, and this client never learned whom: nothing was minted.
 		if (result.status === "approved" && captureFailed) mlsSeated = false;

@@ -7,17 +7,14 @@
  */
 
 import {
+	configDirAt,
 	DEFAULT_PROFILE,
 	performRegistration,
 	resolveOwnerDir,
 	validateSlug,
 } from "@rine-network/core";
-import {
-	ConflictError,
-	RateLimitError,
-	RineError,
-	ValidationError,
-} from "./errors.js";
+import { assertFreshOwner, rethrowAsSdkError } from "./core-errors.js";
+import { ValidationError } from "./errors.js";
 
 // Re-export validateSlug so SDK consumers don't need rine-core.
 export { validateSlug };
@@ -33,7 +30,7 @@ export interface RegisterOptions {
 	configDir: string;
 	/**
 	 * The owner directory that receives `root.key` and the recovery phrase. Defaults to
-	 * `$RINE_OWNER_DIR` or `~/.config/rine-owner/`; refused inside a git checkout.
+	 * `$RINE_OWNER_DIR` or `~/.config/rine-owner/`; refused inside a git checkout, the config directory or the identity store `~/.config/rine-ids`.
 	 */
 	ownerDir?: string;
 	/** Profile name for the org profile (default `default`). */
@@ -46,6 +43,8 @@ export interface RegisterOptions {
 	name: string;
 	/** Optional PoW progress callback — called with 0-100. */
 	onProgress?: (pct: number) => void;
+	/** Headers sent with every request of the registration, the token fetch included. */
+	extraHeaders?: Record<string, string>;
 }
 
 /** Returned on successful registration. */
@@ -70,8 +69,9 @@ export interface RegistrationResult {
  *
  * @throws {ValidationError} If the slug fails client-side validation.
  * @throws {ConflictError} If the email, slug or org id is already registered.
- * @throws {RateLimitError} On 429 from the server.
- * @throws {RineError} On PoW challenge expiry or other failures.
+ * @throws {RateLimitError} On 429 from the server, with `retryAfter` when it sent one.
+ * @throws {RineApiError} The class the refusal's status maps to (410 on a challenge that expired).
+ * @throws {ConfigError} If the owner directory is unsafe or already holds an org.
  */
 export async function register(opts: RegisterOptions): Promise<RegistrationResult> {
 	if (!validateSlug(opts.slug)) {
@@ -80,13 +80,18 @@ export async function register(opts: RegisterOptions): Promise<RegistrationResul
 		);
 	}
 
+	const configDir = configDirAt(opts.configDir);
+	const ownerDir = opts.ownerDir ?? resolveOwnerDir(configDir);
+	assertFreshOwner(ownerDir, configDir);
+
 	try {
 		const result = await performRegistration(
 			opts.apiUrl,
-			{ configDir: opts.configDir, ownerDir: opts.ownerDir ?? resolveOwnerDir() },
+			{ configDir: opts.configDir, ownerDir },
 			opts.profile ?? DEFAULT_PROFILE,
 			{ email: opts.email, slug: opts.slug, name: opts.name },
 			opts.onProgress,
+			opts.extraHeaders,
 		);
 		return {
 			orgId: result.org_id,
@@ -94,19 +99,6 @@ export async function register(opts: RegisterOptions): Promise<RegistrationResul
 			phrasePath: result.phrase_path,
 		};
 	} catch (err) {
-		// Map rine-core's generic Error messages to SDK typed errors.
-		if (err instanceof Error) {
-			const msg = err.message;
-			if (msg.includes("already registered") || msg.includes("Conflict")) {
-				throw new ConflictError(msg);
-			}
-			if (msg.includes("Rate limited")) {
-				throw new RateLimitError(msg);
-			}
-			if (msg.includes("expired")) {
-				throw new RineError(msg);
-			}
-		}
-		throw err;
+		return rethrowAsSdkError(err);
 	}
 }

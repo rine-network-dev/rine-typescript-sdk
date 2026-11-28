@@ -15,16 +15,16 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	AGENT_ID,
 	CANONICAL_UUID,
+	adminOf,
 	mainBranch,
 	makeHttpStub,
 } from "../_identity-stub.js";
-import { IdentityResource } from "./identity.js";
 
 // ---------------------------------------------------------------------------
 // createAgent
 // ---------------------------------------------------------------------------
 
-describe("IdentityResource.createAgent", () => {
+describe("AdminClient.createAgent", () => {
 	let fx: CustodyFixture;
 	let prevSpiffe: string | undefined;
 
@@ -43,9 +43,9 @@ describe("IdentityResource.createAgent", () => {
 
 	it("mints an id, posts the branch key material, and persists the derived leaf keys", async () => {
 		const { http, posts } = makeHttpStub(fx);
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		const agent = await identity.createAgent("alice");
+		const agent = await admin.createAgent("alice");
 
 		// Single POST /agents with a client-minted canonical UUID.
 		expect(posts).toHaveLength(1);
@@ -123,7 +123,7 @@ describe("IdentityResource.createAgent", () => {
 		// batch best-effort via the core HTTP client (getCoreHttpClient).
 		const { http, corePosts } = makeHttpStub(fx);
 
-		const agent = await new IdentityResource(http).createAgent("alice");
+		const agent = await adminOf(http).createAgent("alice");
 
 		const kpUpload = corePosts.find(
 			(c) => c.path === `/agents/${agent.id}/mls/key-packages`,
@@ -145,16 +145,16 @@ describe("IdentityResource.createAgent", () => {
 			},
 		});
 
-		const agent = await new IdentityResource(http).createAgent("alice");
+		const agent = await adminOf(http).createAgent("alice");
 		expect(agent.id).toMatch(CANONICAL_UUID);
 	});
 
 	it("forwards create options to the request body without leaking signal", async () => {
 		const { http, posts } = makeHttpStub(fx);
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 		const ac = new AbortController();
 
-		await identity.createAgent("bob", {
+		await admin.createAgent("bob", {
 			human_oversight: false,
 			unlisted: true,
 			signal: ac.signal,
@@ -176,7 +176,7 @@ describe("IdentityResource.createAgent", () => {
 	it("passes the branch option through to the request body", async () => {
 		const { http, posts } = makeHttpStub(fx);
 
-		await new IdentityResource(http).createAgent("alice", {
+		await adminOf(http).createAgent("alice", {
 			branch: "feature",
 		});
 
@@ -188,7 +188,7 @@ describe("IdentityResource.createAgent", () => {
 		const pollUrl = "https://api.test/poll/tok123";
 		const { http } = makeHttpStub(fx, { pollUrl });
 
-		const agent = await new IdentityResource(http).createAgent("alice");
+		const agent = await adminOf(http).createAgent("alice");
 
 		const entry = getProfile(fx.dirs.configDir, "default");
 		expect(entry?.agent_id).toBe(agent.id);

@@ -12,6 +12,7 @@ import {
 	type PaymentRequirements,
 	type ResolvedPayeeRequirement,
 	type SettlementResponse,
+	type SpendPolicyMode,
 	type VerifyResponse,
 	reconcilePayment,
 	requireVerifiedSender,
@@ -60,6 +61,11 @@ export interface PayOptions {
 	 * ALREADY_PAID guard and debits again (a deliberate second, permanent spend).
 	 */
 	allowRepay?: boolean;
+	/**
+	 * Whether an unsigned spend policy may be used. Defaults to the
+	 * `RINE_SPEND_POLICY` environment variable (`any` when unset).
+	 */
+	mode?: SpendPolicyMode;
 	signal?: AbortSignal;
 }
 

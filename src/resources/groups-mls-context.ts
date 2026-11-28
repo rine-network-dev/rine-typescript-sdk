@@ -27,6 +27,11 @@ import type { MessagesResource } from "./messages.js";
 export interface GroupMlsContext {
   http: SDKHttpClient;
   messages: MessagesResource;
+  /**
+   * The agent the caller named for this call, as they spelled it. Every hook
+   * resolves its acting agent from it; absent, the client's own actor stands.
+   */
+  agent?: string;
   /** Replaces the console notice {@link warnUnseated} would print. */
   onUnseated?: UnseatedHook;
   getGroup(

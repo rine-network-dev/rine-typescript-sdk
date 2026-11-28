@@ -30,7 +30,11 @@ vi.mock("./decrypt.js", async () => {
 	// so this fixture cannot drift from what the SDK really returns.
 	const { SENDER_KEY_UNAVAILABLE_CODE, senderKeyUnavailableMessage } =
 		await import("@rine-network/core");
+	const { applyDecryptError } = await vi.importActual<
+		typeof import("./decrypt.js")
+	>("./decrypt.js");
 	return {
+	applyDecryptError,
 	decryptEnvelope: vi.fn(
 		async (opts: {
 			// biome-ignore lint/suspicious/noExplicitAny: test shim
@@ -85,6 +89,18 @@ vi.mock("./decrypt.js", async () => {
 					verified: false,
 					verification_status: "sender-mismatch" as const,
 					decrypt_error: null,
+				};
+			}
+			if (ct === "SYNCED") {
+				// A closed-group row whose read ran the MLS catch-up, as
+				// `decryptEnvelope` really reports it on `catch_up`.
+				return {
+					...opts.msg,
+					plaintext: { text: "decoded:SYNCED" },
+					verified: true,
+					verification_status: "verified" as const,
+					decrypt_error: null,
+					catch_up: { processed: 3, epoch: 9, evicted: false },
 				};
 			}
 			return {
@@ -554,5 +570,29 @@ describe("ConversationScope.thread()", () => {
 		// The self-sealed sent row is checked against the caller, the peer row
 		// against the peer — never against the envelope's own claim.
 		expect(senders).toEqual([SELF_ID, PEER_ID]);
+	});
+});
+
+describe("thread() — a read that caught the agent up", () => {
+	it("test_thread_when_a_row_read_synced_the_group_then_its_entry_reports_the_catch_up", async () => {
+		const { client } = makeClient([
+			row({ type: "rine.v1.dm", encrypted_payload: "SYNCED" }),
+			row({ type: "rine.v1.dm", encrypted_payload: "PLAIN" }),
+		]);
+
+		const out = await client.conversation(CONV_ID).thread();
+
+		expect(out[0]?.catchUp).toEqual({ processed: 3, epoch: 9, evicted: false });
+		expect(out[1]).not.toHaveProperty("catchUp");
+	});
+
+	it("test_thread_when_no_row_synced_then_no_entry_claims_a_catch_up", async () => {
+		const { client } = makeClient([
+			row({ type: "rine.v1.dm", encrypted_payload: "PLAIN" }),
+		]);
+
+		const out = await client.conversation(CONV_ID).thread();
+
+		expect(out.some((e) => "catchUp" in e)).toBe(false);
 	});
 });

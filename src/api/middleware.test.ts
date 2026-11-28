@@ -11,17 +11,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Stub the rine-core auth helpers so openStream / getCoreHttpClient can reach
 // fetch without a real credentials file. Hoisted by vitest — must be above
 // the SDKHttpClient import.
+const { tokenSpy } = vi.hoisted(() => ({
+	tokenSpy: vi.fn(async (_force: boolean, _scope: unknown) => "stub-token"),
+}));
+
 vi.mock("@rine-network/core", async () => {
+	const { stubTierAuth } = await import("../_tier-auth-stub.js");
 	const actual =
 		await vi.importActual<typeof import("@rine-network/core")>(
 			"@rine-network/core",
 		);
 	return {
 		...actual,
-		getOrRefreshToken: vi.fn(async () => "stub-token"),
+		createTierTokenFn: () =>
+			stubTierAuth(tokenSpy as unknown as TokenFn),
 	};
 });
 
+import type { TokenFn } from "@rine-network/core";
 import { SDKHttpClient } from "./http.js";
 import {
 	type RequestContext,
@@ -457,9 +464,7 @@ describe("SDKHttpClient middleware integration", () => {
 
 	it("openStream drops a token the server refuses with 401 and mints one fresh, once", async () => {
 		// A hold's cutoff kills the cached token; the stream must not keep sending it.
-		const { getOrRefreshToken } = await import("@rine-network/core");
-		const mint = vi.mocked(getOrRefreshToken);
-		mint.mockClear();
+		tokenSpy.mockClear();
 		fetchStub
 			.mockResolvedValueOnce(new Response("{}", { status: 401 }))
 			.mockResolvedValueOnce(new Response("{}", { status: 401 }));
@@ -469,7 +474,7 @@ describe("SDKHttpClient middleware integration", () => {
 		});
 		expect(res.status).toBe(401);
 		expect(fetchStub).toHaveBeenCalledTimes(2);
-		expect(mint.mock.calls.map((c) => c[3]?.force)).toEqual([undefined, true]);
+		expect(tokenSpy.mock.calls.map((c) => c[0])).toEqual([false, true]);
 	});
 
 	it("getCoreHttpClient does NOT run the middleware pipeline", async () => {

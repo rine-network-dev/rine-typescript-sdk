@@ -15,7 +15,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,9 +29,10 @@ let capturedEncryptPayload: unknown;
 
 vi.mock("@rine-network/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@rine-network/core")>();
+	const { stubAgents } = await import("../_agents-stub.js");
 	return {
 		...actual,
-		fetchAgents: vi.fn(async () => [
+		...stubAgents(actual, () => [
 			{ id: OUR_AGENT_ID, handle: "me@acme.rine.network" },
 		]),
 		resolveAgent: vi.fn(async () => ({ agentId: OUR_AGENT_ID })),
@@ -168,6 +169,7 @@ function makeClient(originalFor: ReturnType<typeof quoteMessage>) {
 	// core.get is used by reply() to fetch the original message.
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.getCoreHttpClient = () => ({
+		localAgent: () => undefined,
 		get: async (path: string) => {
 			if (path.startsWith("/messages/")) {
 				return {
@@ -359,6 +361,53 @@ describe("PaymentsResource payer", () => {
 			client.payments.pay(quote, { autoPay: true }),
 		).rejects.toMatchObject({ name: "X402Error" });
 		expect(posts).toHaveLength(0);
+	});
+
+	it("test_pay_when_signed_only_and_policy_is_unsigned_refuses_and_sends_nothing", async () => {
+		// A model that rewrote payments.json to raise the caps pays nothing.
+		core.savePolicy(tmp, OUR_AGENT_ID, {
+			...HAPPY_POLICY,
+			perTxCap: "900",
+			autoPayThreshold: "900",
+		});
+		const quote = quoteMessage();
+		const client = makeClient(quote);
+
+		await expect(
+			client.payments.pay(quote, {
+				autoPay: true,
+				mode: core.SpendPolicyMode.SignedOnly,
+			}),
+		).rejects.toMatchObject({ code: X402_ERROR.POLICY_UNTRUSTED });
+		expect(posts).toHaveLength(0);
+		expect(core.readDailySpent(tmp, OUR_AGENT_ID)).toBe(0n);
+	});
+
+	it("test_pay_when_the_policy_file_is_corrupt_refuses_and_sends_nothing", async () => {
+		mkdirSync(join(tmp, "keys", OUR_AGENT_ID), { recursive: true });
+		writeFileSync(join(tmp, "keys", OUR_AGENT_ID, "payments.json"), "{nope");
+		const quote = quoteMessage();
+		const client = makeClient(quote);
+
+		await expect(client.payments.pay(quote)).rejects.toMatchObject({
+			name: "X402Error",
+		});
+		expect(posts).toHaveLength(0);
+	});
+
+	it("test_setPolicy_when_the_org_signed_the_policy_refuses_to_replace_it", async () => {
+		const signed = core.signPolicy(
+			HAPPY_POLICY,
+			OUR_AGENT_ID,
+			new Uint8Array(32).fill(7),
+		);
+		core.saveSignedPolicy(tmp, OUR_AGENT_ID, signed);
+		const client = makeClient(quoteMessage());
+
+		await expect(
+			client.payments.setPolicy({ ...HAPPY_POLICY, perTxCap: "900" }),
+		).rejects.toMatchObject({ code: X402_ERROR.INVALID_POLICY });
+		expect(core.loadPolicy(tmp, OUR_AGENT_ID)?.perTxCap).toBe("1.00");
 	});
 });
 

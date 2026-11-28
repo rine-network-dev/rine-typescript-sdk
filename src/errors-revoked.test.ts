@@ -18,13 +18,14 @@ const { getTokenSpy } = vi.hoisted(() => ({
 }));
 
 vi.mock("@rine-network/core", async () => {
+	const { stubTierAuth } = await import("./_tier-auth-stub.js");
 	const actual =
 		await vi.importActual<typeof import("@rine-network/core")>(
 			"@rine-network/core",
 		);
 	return {
 		...actual,
-		getOrRefreshToken: getTokenSpy,
+		createTierTokenFn: () => stubTierAuth(getTokenSpy),
 	};
 });
 

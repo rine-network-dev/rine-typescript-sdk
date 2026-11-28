@@ -18,18 +18,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Stub rine-core auth helpers — the authenticated path calls `getOrRefreshToken`,
 // which touches disk / the network in real usage. Hoisted by vitest above the SDKHttpClient import.
 vi.mock("@rine-network/core", async () => {
+	const { stubTierAuth } = await import("../_tier-auth-stub.js");
+	const { stubAgents } = await import("../_agents-stub.js");
 	const actual =
 		await vi.importActual<typeof import("@rine-network/core")>(
 			"@rine-network/core",
 		);
 	return {
 		...actual,
-		getOrRefreshToken: vi.fn(async () => "stub-token"),
-		// `resolveSenderId()` calls `fetchAgents(core)` + `resolveAgent(...)`
-		// before the inbox GET. Stub both so the resource-layer integration
-		// test below never touches the fetch stub for sender resolution —
-		// the only fetch call should be the inbox request we're aborting.
-		fetchAgents: vi.fn(async () => [
+		createTierTokenFn: () => stubTierAuth(),
+		// `resolveSenderId()` reads the agent list (`actingRoster`) and calls
+		// `resolveAgent(...)` before the inbox GET. Stub both so the
+		// resource-layer integration test below never touches the fetch stub for
+		// sender resolution — the only fetch call should be the inbox request
+		// we're aborting.
+		...stubAgents(actual, () => [
 			{
 				id: "11111111-1111-4111-8111-111111111111",
 				handle: "stub@stub.rine.network",
@@ -373,7 +376,7 @@ describe("MessagesResource cancellation — resource-layer (inbox)", () => {
 			http as unknown as {
 				getCoreHttpClient: () => Record<string, unknown>;
 			}
-		).getCoreHttpClient = () => ({});
+		).getCoreHttpClient = () => ({ localAgent: () => undefined });
 		const messages = new MessagesResource(http);
 
 		const ac = new AbortController();

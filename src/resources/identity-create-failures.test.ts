@@ -6,10 +6,9 @@ import {
 	makeCustodyFixture,
 } from "@rine-network/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AGENT_ID, makeHttpStub } from "../_identity-stub.js";
-import { IdentityResource } from "./identity.js";
+import { AGENT_ID, adminOf, makeHttpStub } from "../_identity-stub.js";
 
-describe("IdentityResource.createAgent refusals", () => {
+describe("AdminClient.createAgent refusals", () => {
 	let fx: CustodyFixture;
 	let prevSpiffe: string | undefined;
 
@@ -28,9 +27,9 @@ describe("IdentityResource.createAgent refusals", () => {
 
 	it("refuses to persist keys when configDir is empty (CWD footgun)", async () => {
 		const { http, posts } = makeHttpStub(fx, { configDir: "" });
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await expect(identity.createAgent("dave")).rejects.toThrow(
+		await expect(admin.createAgent("dave")).rejects.toThrow(
 			/requires a non-empty SDK configDir/,
 		);
 		// Guard must run before the POST so no server-side agent is orphaned.
@@ -40,7 +39,7 @@ describe("IdentityResource.createAgent refusals", () => {
 	it("test_create_agent_when_the_server_answers_another_id_then_it_throws_and_saves_nothing", async () => {
 		const { http, corePosts } = makeHttpStub(fx, { serverId: AGENT_ID });
 
-		const err = await new IdentityResource(http)
+		const err = await adminOf(http)
 			.createAgent("dave")
 			.catch((e) => e);
 
@@ -57,9 +56,9 @@ describe("IdentityResource.createAgent refusals", () => {
 		const { http, posts } = makeHttpStub(fx, {
 			postError: new Error("network down"),
 		});
-		const identity = new IdentityResource(http);
+		const admin = adminOf(http);
 
-		await expect(identity.createAgent("carol")).rejects.toThrow("network down");
+		await expect(admin.createAgent("carol")).rejects.toThrow("network down");
 
 		// The POST was attempted, but no keys directory was created.
 		expect(posts).toHaveLength(1);

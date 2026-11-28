@@ -14,6 +14,7 @@ import {
 	ACTOR_SURFACES,
 	MlsInitInFlightError,
 	REF_CLASS,
+	actingRoster,
 	assertGroupPostable,
 	assertNoMlsDowngrade,
 	classifyReference,
@@ -22,6 +23,8 @@ import {
 	fetchAgents,
 	getOrCreateSenderKey,
 	isNoMlsStateError,
+	localActorId,
+	normalizeActor,
 	normalizeHandle,
 	postWithEscrowRetry,
 	prepareEscrowForSend,
@@ -60,7 +63,11 @@ import type {
 	GroupUuid,
 	MessageUuid,
 } from "../types.js";
-import { ReplyAttributionError, RineTimeoutError } from "../errors.js";
+import {
+	ReplyAttributionError,
+	RineTimeoutError,
+	UnsupportedTargetError,
+} from "../errors.js";
 import { groupAcceptsMlsSendOnly } from "../format/groups.js";
 import { anySignal } from "../utils/abort.js";
 import { CursorPage } from "../utils/cursor-page.js";
@@ -462,7 +469,8 @@ export class MessagesResource {
 			//    request, where it costs nothing; the agent list is fetched once
 			//    and reused by step 2 below.
 			const agents = await fetchAgents(core);
-			const readerHint = opts.agent ?? this.defaultAgentHint();
+			const named = normalizeActor(opts.agent);
+			const readerHint = named ?? this.defaultAgentHint();
 			const readerId = readerHint
 				? await this.resolveSenderId(core, readerHint, agents)
 				: undefined;
@@ -498,8 +506,7 @@ export class MessagesResource {
 				original.to_agent_id && ownedAgentIds.has(original.to_agent_id)
 					? original.to_agent_id
 					: undefined;
-			const senderHint =
-				opts.agent ?? toAgentIdIfOwned ?? this.defaultAgentHint();
+			const senderHint = named ?? toAgentIdIfOwned ?? this.defaultAgentHint();
 			const senderId = await this.resolveSenderId(core, senderHint, agents);
 
 			// 3. Guard against replying to own message (matches MCP/CLI — the
@@ -609,7 +616,7 @@ export class MessagesResource {
 		// written and is refused here rather than sealed, posted, and answered
 		// with the server's `422`.
 		if (classifyReference(to as string) === REF_CLASS.group) {
-			throw new Error(GROUP_ON_WAIT_REFUSAL);
+			throw new UnsupportedTargetError(GROUP_ON_WAIT_REFUSAL);
 		}
 
 		// Schema validation (request side) runs at the client-layer wrapper.
@@ -705,7 +712,7 @@ export class MessagesResource {
 	 * gives at its own resolve: the probe is a key-scoped read, and
 	 * `X-Rine-Agent` goes on `POST /messages/sync` alone.
 	 *
-	 * @throws {Error} The UUID names a group this org may read.
+	 * @throws {UnsupportedTargetError} The UUID names a group this org may read.
 	 */
 	private async syncSendTarget(
 		core: CoreHttpClient,
@@ -716,7 +723,7 @@ export class MessagesResource {
 			classifyReference(target) === REF_CLASS.id &&
 			(await readableGroupById(core, target)) !== undefined
 		) {
-			throw new Error(GROUP_ON_WAIT_REFUSAL);
+			throw new UnsupportedTargetError(GROUP_ON_WAIT_REFUSAL);
 		}
 		return {
 			kind: "agent",
@@ -1003,8 +1010,15 @@ export class MessagesResource {
 		explicit: string | undefined,
 		preFetchedAgents?: CoreAgentRead[],
 	): Promise<ResolvedActor> {
-		const hint = explicit ?? this.defaultAgentHint();
-		const agents = preFetchedAgents ?? (await fetchAgents(core));
+		// Trimmed, and a blank value names nobody, as core `resolveActor` and the
+		// Python SDK's `normalize_actor` read it.
+		const hint = normalizeActor(explicit) ?? this.defaultAgentHint();
+		// The shared acting-roster rule (core `resolveActor`, the CLI's ladder,
+		// the Python SDK): the dir's own agent is known without a list, and a
+		// sibling is listed as admin, which an agent-only client refuses.
+		const local = localActorId(core, hint);
+		if (local !== undefined) return { agentId: local };
+		const agents = await actingRoster(core, hint, preFetchedAgents);
 		// `ACTOR_SURFACES.ts`, not the default `cli`: this refusal is read by an
 		// SDK caller who has no `--agent` flag to pass and no `RINE_AGENT` this
 		// stack reads, so the CLI's wording would
@@ -1023,8 +1037,9 @@ export class MessagesResource {
 		return resolved;
 	}
 
+	/** The client's default acting agent, trimmed: a blank header names nobody. */
 	private defaultAgentHint(): string | undefined {
-		return this.http.agentHeader?.[ACTING_AGENT_HEADER];
+		return normalizeActor(this.http.agentHeader?.[ACTING_AGENT_HEADER]);
 	}
 
 	/**

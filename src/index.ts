@@ -21,6 +21,16 @@ export {
 	stdoutOnboardIO,
 } from "./onboard-runner.js";
 export type { OnboardIO, OnboardOptions } from "./onboard-runner.js";
+export { recoverOrg } from "./recover.js";
+export type { RecoverOptions } from "./recover.js";
+// What `recoverOrg` reports, and the malformed-phrase refusal it can throw. They
+// live in `rine-core`, which the CLI's `rine org recover` shares.
+export { AgentRecoveryStatus, PhraseError, ReseatStatus } from "@rine-network/core";
+export type {
+	AgentRecovery,
+	GroupReseat,
+	RecoveryReport,
+} from "@rine-network/core";
 export { onboardUsage, parseOnboardArgs } from "./onboard-args.js";
 export type { OnboardConnector } from "./onboard-args.js";
 export { runOnboardCli } from "./onboard-cli.js";
@@ -63,8 +73,9 @@ export type {
 	UpdateAgentPatch,
 	UpdateOrgPatch,
 	EraseOrgOptions,
-	AgentCardInput,
-} from "./resources/identity.js";
+} from "./admin-types.js";
+export type { AdminClient } from "./admin.js";
+export type { AgentCardInput } from "./resources/identity.js";
 // `client.agentHandles()`'s return type. Exported because a host that renders
 // `member_agent_ids` threads the map through its own renderers and has to name
 // it — `rine-mastra` and `rine-eve` both do. The rule those renderers follow is
@@ -121,6 +132,14 @@ export type {
 	MlsAdmissionOutcome,
 	MlsAdmissionSkipReason,
 } from "@rine-network/core";
+// What `client.resolveGroupForJoin()` and `client.resolveRecipient()` answer
+// with, so a caller can store or pass on a resolved reference.
+export type { JoinTarget } from "./resources/reference-resolvers.js";
+export type {
+	GroupTarget,
+	PolicyRead,
+	RecipientTarget,
+} from "@rine-network/core";
 // What `groups.resolveRef()` answers with, and what the verbs that read a group
 // accept. Both have to be nameable: a consumer that stores a resolved group, or
 // writes a helper taking "a group", cannot type either without them — and
@@ -160,6 +179,7 @@ export type {
 } from "./resources/payments.js";
 export { createX402Fetch } from "./resources/x402-fetch.js";
 export type { X402FetchOptions } from "./resources/x402-fetch.js";
+export type { KeysClient } from "@rine-network/core";
 export {
 	extractPaymentRequired,
 	extractPaymentPayload,
@@ -193,6 +213,12 @@ export {
 	settlePayment,
 	facilitatorRequestBody,
 } from "@rine-network/core";
+
+// ---------------------------------------------------------------------------
+// Funnel hooks and serve
+// ---------------------------------------------------------------------------
+
+export * from "./funnel-exports.js";
 export type {
 	PaymentRequired,
 	PaymentPayload,
@@ -266,6 +292,8 @@ export {
 	// the message being answered. Carries the three ids so a caller can retry as
 	// the addressee without reading the sentence.
 	ReplyAttributionError,
+	// A group handed to `sendAndWait`, which the 1:1 sync endpoint cannot serve.
+	UnsupportedTargetError,
 	// Which refusal a `RineApiError` is, without matching on its sentence. The
 	// vote route answers two different 403s (`not_in_electorate` and
 	// `electorate_empty`) and a caller that cannot tell them apart can only
@@ -290,6 +318,7 @@ export {
 // the consumer who would rather branch on a stable code than on a class.
 export {
 	AGENT_ID_MISMATCH_CODE,
+	AdminTierUnavailableError,
 	AgentIdMismatchError,
 	DOWNGRADE_REFUSED_CODE,
 	ESCROW_GAP_CODE,
@@ -302,6 +331,8 @@ export {
 	MlsInitInFlightError,
 	ORG_MISMATCH_CODE,
 	OrgMismatchError,
+	ProjectDirRefusalCode,
+	ProjectDirRefusedError,
 	isAgentIdMismatchError,
 	isEscrowGapError,
 	isGroupIdentityMismatchError,
@@ -312,6 +343,7 @@ export {
 	isPrincipalRevokedError,
 	unreadableByOrgsSentence,
 } from "@rine-network/core";
+export type { RefusedProjectDir } from "@rine-network/core";
 
 // How a join request is decided, in the one sentence every rine surface
 // renders, and what an invite to a group under a given policy actually does.
@@ -422,6 +454,10 @@ export {
 	type WhoAmI,
 	type WhoAmIPrincipal,
 	WhoAmIPrincipalKind,
+	// What the conversation endpoint reads (`client.getConversation()` and the
+	// participants read) return.
+	type ConversationRead,
+	type ConversationParticipant,
 	type GroupRead,
 	type GroupMember,
 	type GroupSummary,
@@ -510,8 +546,12 @@ export {
 	parseCursorPage,
 } from "./api/adapters.js";
 
-// RineEventSchema is defined in types.ts — export it directly
-export { RineEventSchema } from "./types.js";
+// These schemas are defined in types.ts — export them directly
+export {
+	ConversationParticipantSchema,
+	ConversationReadSchema,
+	RineEventSchema,
+} from "./types.js";
 
 export { z } from "./api/adapters.js";
 
@@ -522,6 +562,149 @@ export { z } from "./api/adapters.js";
 export { CursorPage } from "./utils/cursor-page.js";
 export { timeoutSignal, anySignal } from "./utils/abort.js";
 export { toAsyncIter } from "./utils/sse.js";
+
+// ---------------------------------------------------------------------------
+// Shared with the Python SDK
+// ---------------------------------------------------------------------------
+
+// The names `rine` exports from its package root that live in `rine-core`: the
+// operator-statement and control-frame words, the x402 asset and spend-journal
+// helpers, the config-dir and group-reference helpers, and the error codes.
+export {
+	A2A_CLEARTEXT_NOTICE,
+	CANONICAL_DECIMALS,
+	ConfigDir,
+	ConfigDirSource,
+	ConsentEnvError,
+	CorruptSpendJournalError,
+	GROUPS_KEY_SCOPE,
+	HIDDEN_CONTROL_FRAME_READ,
+	HoldCode,
+	JOIN_REFERENCE_RULE,
+	KEY_NOT_CURRENT_MESSAGE,
+	KNOWN_ASSETS,
+	KeyPackageRotation,
+	MLS_ERR_KEY_NOT_CURRENT,
+	MLS_ERR_ROTATED_LEAF,
+	MLS_RESYNC_UNAVAILABLE_CODE,
+	MlsKeyNotCurrentError,
+	MlsRotatedLeafError,
+	MlsWelcomeRefusedError,
+	NEUTRALISED_NOTICE,
+	NOT_A_MEMBER_CLAUSE,
+	OPERATOR_COMMAND_PURPOSE,
+	OPERATOR_CONTENT_NOTICE,
+	OPERATOR_FUTURE_SKEW_MS,
+	OPERATOR_HISTORY_NOTICE,
+	OPERATOR_STATEMENT_KEY,
+	OPERATOR_WINDOW_MS,
+	PHRASE_INSTRUCTION,
+	PROFILES_FILE,
+	PayConfirm,
+	PolicyTrust,
+	PostingRefusal,
+	Risk,
+	SEATED_SIBLING_CLAUSE,
+	SENDER_KEY_UNDELIVERED_CODE,
+	SPEND_POLICY_ENV,
+	SeatDeferReason,
+	SeatFailReason,
+	SeatUpdateStatus,
+	SpendPolicyMode,
+	UNOPENED_VERDICT,
+	UNTRUSTED_CONTENT_NOTICE,
+	UnpersistedSenderKeyStateError,
+	VOTE_DURATION_DEFAULT_HOURS,
+	VOTE_DURATION_MAX_HOURS,
+	VOTE_DURATION_MIN_HOURS,
+	VOTE_DURATION_RULE,
+	WELCOME_REFUSED_CODE,
+	X402_QUOTE_REF_KEY,
+	X402_SUPPORTED_SCHEMES,
+	admittedAgentIds,
+	chainIdFromCaip2,
+	classifyOperatorRow,
+	classifyReference,
+	cleanHandle,
+	compareVerificationWords,
+	compareVerificationWordsForAgent,
+	controlFrameReplyRefusal,
+	createWallet,
+	deriveEvmAddress,
+	describeMlsReclamation,
+	formatError,
+	frameRow,
+	getWalletAddress,
+	groupInviteNotice,
+	holdOf,
+	isAssetAllowed,
+	isAuthenticityFailure,
+	isBareReference,
+	isControlFrameType,
+	isGroupInvite,
+	isHiddenFromModel,
+	isSigilGroupReference,
+	loadPolicy,
+	loadPolicyWithTrust,
+	loadReferencedQuote,
+	loadWalletKey,
+	looksLikeSeat,
+	neutraliseNotices,
+	normalizeActor,
+	normalizeHandle,
+	noticeForClass,
+	operationByMcp,
+	oversightFromEnv,
+	parseOperatorStatement,
+	parseUnits,
+	paymentConfirmReason,
+	pinMatchesKey,
+	pinMatchesSender,
+	randomDelimiter,
+	readDailySpent,
+	reconcilePayment,
+	recordSpend,
+	requirementCanonicalAmount,
+	reserveSpend,
+	resolveApiUrl,
+	resolveConfigDir,
+	resolvePayeeRequirement,
+	savePolicy,
+	sendReceipt,
+	singleActorValue,
+	spendPolicyModeFromEnv,
+	stripOperatorStatement,
+	validatePolicy,
+	verificationWordsForJwk,
+	verificationWordsForKey,
+	verificationWordsLines,
+	walletKeyExists,
+	withA2aCleartextNotice,
+	withoutHiddenFrames,
+	wrapThirdPartyText,
+} from "@rine-network/core";
+export type {
+	AgentKeysResponse,
+	ClassReason,
+	EncryptResult,
+	KnownAsset,
+	MatchedQuote,
+	OperatorContext,
+	OperatorPin,
+	OperatorRowInput,
+	OperatorStatement,
+	OperatorVerdict,
+	ReferencedQuote,
+	ResolvedActor,
+	SeatUpdate,
+	SenderClass,
+	SenderKeyChange,
+	VerificationWordsComparison,
+	VerificationWordsStatus,
+	WelcomeRefusalReason,
+} from "@rine-network/core";
+
+export type { AgentCardRead, GroupCatchUp, WebhookJobSummary } from "./types.js";
 
 // Type-level API surface stability pins — evaluated at build time via tsc but
 // not part of the public API surface. The unused import forces tsc to

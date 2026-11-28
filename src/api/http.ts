@@ -15,32 +15,32 @@
 
 import {
   ACTING_AGENT_HEADER,
+  AdminTierUnavailableError,
   AGENT_ONLY_OWNER_DIR,
   type AgentKeysResponse,
   type AuthDirs,
+  type ConfigDir,
   type CustodyDirs,
   DEFAULT_PROFILE,
   HttpClient as CoreHttpClient,
   KeyPins,
-  type ResolvedAuth,
+  Tier,
+  type TokenScope,
   TtlCache,
-  getOrRefreshToken,
+  configDirAt,
+  createTierTokenFn,
   inBackground,
   jitteredRefreshMargin,
   normalizeActor,
   ownIdentityFor,
+  requestScope,
   resolveApiUrl as resolveCoreApiUrl,
-  resolveAuth,
   resolveConfigDir as resolveCoreConfigDir,
   resolveOwnerDir as resolveCoreOwnerDir,
   startupEscrowSweep,
+  type RineErrorBody,
 } from "@rine-network/core";
-import {
-  ConfigError,
-  RineTimeoutError,
-  raiseForStatus,
-  sdkErrorFromCore,
-} from "../errors.js";
+import { ConfigError, RineTimeoutError, raiseForStatus } from "../errors.js";
 import { anySignal } from "../utils/abort.js";
 import { GroupDecryptMemo } from "../utils/decrypt-memo.js";
 import { sleepWithSignal } from "../utils/sleep.js";
@@ -50,6 +50,7 @@ import {
   type RineOperation,
   composeMiddleware,
 } from "./middleware.js";
+import { TierSigner } from "./tier-auth.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -111,6 +112,8 @@ export interface GetOptions {
   signal?: AbortSignal;
   /** Skip auth header (public endpoints). Default: false. */
   unauthenticated?: boolean;
+  /** Sign as this tier instead of the route's own (an admin operation names `Tier.Admin`). */
+  tier?: Tier;
   /**
    * Low-cardinality telemetry label. Resource methods auto-populate this
    * when calling the SDK HTTP layer, so middleware receives a stable label
@@ -126,6 +129,8 @@ export interface RequestOptions extends GetOptions {
 }
 
 export interface GetCoreHttpClientOptions {
+  /** Sign every request of the returned client as this tier, whatever the route. */
+  tier?: Tier;
   /**
    * Composed abort signal for the crypto operation. Callers must compose
    * it from the user signal + operation timeout before passing it in;
@@ -140,20 +145,18 @@ export interface GetCoreHttpClientOptions {
 
 export class SDKHttpClient {
   /**
-   * The `configDir` as passed to the constructor, or `undefined` when the
-   * caller relied on auto-resolution. Kept raw so `node:fs` is never touched at
-   * construction — resolution is deferred to `resolveConfigDir()`.
+   * The config dir: the one the constructor was given, or `undefined` until
+   * the first read resolves it (never at construction, so `node:fs` stays
+   * untouched). Resolved at most once.
    */
-  private readonly _configDir: string | undefined;
-  /** Memoized result of the lazy auto-resolution (populated at most once). */
-  private _resolvedConfigDir: string | undefined;
+  private _configLocation: ConfigDir | undefined;
   private readonly _ownerDir: string | undefined;
   private readonly _agentOnly: boolean;
   private readonly _profile: string | undefined;
   /** Whether this client has started its one start-up escrow sweep. */
   private _escrowSwept = false;
-  /** The resolved principal; memoized once found, so a later onboarding is still picked up. */
-  private _auth: ResolvedAuth | undefined;
+  /** Signs each request as the least principal that may make it; resolves lazily, so a later onboarding is picked up. */
+  private readonly signer: TierSigner;
   /**
    * The `apiUrl` as passed to the constructor, or `undefined` when the caller
    * relied on auto-resolution. Kept raw so the `RINE_API_URL` env is read
@@ -204,15 +207,21 @@ export class SDKHttpClient {
    */
   private readonly keyPins = new KeyPins();
 
+  /** The path config files are read and written at ({@link ConfigDir.path}). */
   get configDir(): string {
-    return this.resolveConfigDir();
+    return this.configLocation.path;
+  }
+  /** The resolved config dir: files go through `.path`, display through `.shown`. */
+  get configLocation(): ConfigDir {
+    this._configLocation ??= resolveCoreConfigDir();
+    return this._configLocation;
   }
   get apiUrl(): string {
     return this.resolveApiUrl();
   }
   /** The owner directory: where `root.key` lives, never the runtime config directory. Unset for an agent-only client. */
   get ownerDir(): string | undefined {
-    return this._agentOnly ? undefined : (this._ownerDir ?? resolveCoreOwnerDir());
+    return this._agentOnly ? undefined : (this._ownerDir ?? resolveCoreOwnerDir(this.configLocation));
   }
   /** Whether this client never reads an owner directory and only acts as an agent. */
   get agentOnly(): boolean {
@@ -224,11 +233,11 @@ export class SDKHttpClient {
   }
   /** The org id the active profile was created under, or `undefined` before onboarding. */
   get localOrgId(): string | undefined {
-    return this.auth()?.orgId;
+    return this.signer.identity()?.orgId;
   }
   /** Whether a principal is configured, so a public read may carry its bearer (`GET /agents/{id}/card`). */
   get hasCredentials(): boolean {
-    return this.auth() !== undefined;
+    return this.signer.identity() !== undefined;
   }
   get dirs(): AuthDirs {
     const ownerDir = this.ownerDir;
@@ -236,39 +245,15 @@ export class SDKHttpClient {
       ? { configDir: this.configDir, agentOnly: true }
       : { configDir: this.configDir, ownerDir };
   }
-  /** The dirs an owner-side operation (minting or rotating an agent) needs; an agent-only client has none. */
-  custodyDirs(): CustodyDirs {
-    const dirs = this.dirs;
-    if (dirs.agentOnly === true) {
-      throw new ConfigError("An agent-only client cannot mint or rotate agents: it holds no owner directory.");
-    }
-    return dirs;
-  }
-  /** The principal this client acts as, or `undefined` before any onboarding. */
-  private auth(): ResolvedAuth | undefined {
-    this._auth ??= resolveAuth(this.dirs, this._profile);
-    return this._auth;
-  }
-  private token(opts: { force?: boolean }): Promise<string> {
-    const auth = this.auth();
-    return getOrRefreshToken(
-      auth?.cacheDir ?? this.configDir,
-      this.apiUrl,
-      auth?.signer,
-      { ...opts, refreshMargin: this._refreshMargin },
-    );
-  }
   /**
-   * The bearer token for this client's own requests. A revoked principal the
-   * token mint names surfaces as the SDK's `PrincipalRevokedError`; the core
-   * HTTP client keeps `token()` and its core error, which the escrow code reads.
+   * The dirs an admin operation (minting an agent, recovering an org, any
+   * admin-tier request) acts from: the one place an agent-only client, which
+   * holds no org custody, is refused.
    */
-  private async requestToken(opts: { force?: boolean }): Promise<string> {
-    try {
-      return await this.token(opts);
-    } catch (error) {
-      throw sdkErrorFromCore(error);
-    }
+  adminDirs(): CustodyDirs {
+    const dirs = this.dirs;
+    if (dirs.agentOnly === true) throw new AdminTierUnavailableError();
+    return dirs;
   }
   get timeout(): number {
     return this._timeout;
@@ -291,26 +276,10 @@ export class SDKHttpClient {
     return this._resolvedApiUrl;
   }
 
-  /**
-   * Lazily resolve the config directory. When no `configDir` was passed to the
-   * constructor, fall back to rine-core's `resolveConfigDir()` (precedence:
-   * `RINE_CONFIG_DIR` > `~/.config/rine` > `cwd/.rine`) at the point
-   * the principal is actually loaded — never at construction. This mirrors the
-   * Python SDK's `config_dir or resolve_config_dir()` while keeping the
-   * browser/edge no-fs path intact: a client constructed with an explicit
-   * `configDir` (or one that never loads a principal) never touches `node:fs`.
-   * Memoized so the resolver's filesystem probes run at most once per client.
-   */
-  private resolveConfigDir(): string {
-    if (this._configDir !== undefined) return this._configDir;
-    if (this._resolvedConfigDir === undefined) {
-      this._resolvedConfigDir = resolveCoreConfigDir();
-    }
-    return this._resolvedConfigDir;
-  }
-
   constructor(opts: SDKHttpClientOptions = {}) {
-    this._configDir = opts.configDir;
+    // No `configDir` given: rine-core's `resolveConfigDir()` runs at the first read (its
+    // resolution order is documented there), keeping the browser/edge no-fs path.
+    if (opts.configDir !== undefined) this._configLocation = configDirAt(opts.configDir);
     if (opts.agentOnly === true && opts.ownerDir !== undefined) {
       throw new ConfigError(AGENT_ONLY_OWNER_DIR);
     }
@@ -324,6 +293,11 @@ export class SDKHttpClient {
     this.maxRetries = opts.maxRetries ?? 2;
     this.middleware = opts.middleware ?? [];
     this._refreshMargin = jitteredRefreshMargin();
+    this.signer = new TierSigner(() =>
+      createTierTokenFn(this.dirs, this.apiUrl, this._profile, {
+        refreshMargin: this._refreshMargin,
+      }),
+    );
 
     // Bind the middleware pipeline once. `coreRequest` is the inner
     // transport: it reads `ctx.headers` after all middleware has run so
@@ -425,7 +399,7 @@ export class SDKHttpClient {
       headers,
       undefined,
       opts.signal,
-      false,
+      requestScope("GET", path, headers),
     );
   }
 
@@ -444,16 +418,28 @@ export class SDKHttpClient {
    * the SDK middleware pipeline.
    */
   getCoreHttpClient(opts: GetCoreHttpClientOptions = {}): CoreHttpClient {
+    const { tier } = opts;
     return new CoreHttpClient({
       apiUrl: this.apiUrl,
-      tokenFn: (force) => this.token({ force }),
+      tokenFn: (force, scope) =>
+        this.signer.token(force, tier === undefined ? scope : { ...scope, tier }),
+      localAgent: this.signer.localAgent,
       defaultHeaders: this.agentHeader,
-      canRefresh: true,
+      canRefresh: this.signer.canRefresh,
       signal: opts.signal,
       keyCache: this.keyCache,
       keyPins: this.keyPins,
-      ownIdentity: ownIdentityFor(this.configDir, this.auth()),
+      ownIdentity: ownIdentityFor(this.configDir, this.signer.identity()),
     });
+  }
+
+  /**
+   * @internal Mints agent-tier bearers for `agentId`, for a long-lived caller that
+   * signs outside the request pipeline (the funnel relay binding its tunnel).
+   * `force` bypasses the token cache.
+   */
+  agentTokenMint(agentId: string): (opts: { force: boolean }) => Promise<string> {
+    return ({ force }) => this.signer.token(force, { tier: Tier.Agent, actor: agentId });
   }
 
   // -------------------------------------------------------------------------
@@ -503,7 +489,7 @@ export class SDKHttpClient {
       startupEscrowSweep(
         this.getCoreHttpClient(),
         this.configDir,
-        this.auth()?.agentId,
+        this.signer.identity()?.agentId,
       ),
     );
   }
@@ -541,15 +527,19 @@ export class SDKHttpClient {
       operation,
       transport: "rest",
     };
-    callMeta.set(ctx, { unauthenticated: opts.unauthenticated === true });
+    callMeta.set(ctx, {
+      unauthenticated: opts.unauthenticated === true,
+      path,
+      tier: opts.tier,
+    });
 
     try {
       const res = await this.pipeline(ctx);
       clearTimeout(timeoutId);
 
       if (!res.ok) {
-        const { detail, code } = await parseError(res);
-        raiseForStatus(res.status, detail, res, code);
+        const { detail, code, body } = await parseError(res);
+        raiseForStatus(res.status, detail, res, code, body);
       }
 
       return res;
@@ -580,16 +570,18 @@ export class SDKHttpClient {
   private createCoreRequest(): (ctx: RequestContext) => Promise<Response> {
     return async (ctx: RequestContext) => {
       const meta = callMeta.get(ctx);
-      const unauthenticated = meta?.unauthenticated === true;
       const headers = headersToRecord(ctx.headers);
-      const serializedBody = serializeBody(ctx.body);
+      const scope =
+        meta === undefined || meta.unauthenticated
+          ? undefined
+          : requestScope(ctx.method, meta.path, headers, meta.tier);
       return this.fetchWithAuth(
         ctx.method,
         ctx.url,
         headers,
-        serializedBody,
+        serializeBody(ctx.body),
         ctx.signal,
-        unauthenticated,
+        scope,
       );
     };
   }
@@ -600,14 +592,14 @@ export class SDKHttpClient {
     headers: Record<string, string>,
     body: string | undefined,
     fetchSignal: AbortSignal,
-    unauthenticated: boolean,
+    scope: TokenScope | undefined,
   ): Promise<Response> {
     const doFetch = async (): Promise<Response> => {
-      if (unauthenticated) {
+      if (scope === undefined) {
         return fetch(url, { method, headers, body, signal: fetchSignal });
       }
 
-      headers.Authorization = `Bearer ${await this.requestToken({})}`;
+      headers.Authorization = `Bearer ${await this.signer.requestToken(false, scope)}`;
       const res = await fetch(url, {
         method,
         headers,
@@ -617,7 +609,7 @@ export class SDKHttpClient {
 
       // 401 → retry once (token might have just expired)
       if (res.status === 401) {
-        headers.Authorization = `Bearer ${await this.requestToken({ force: true })}`;
+        headers.Authorization = `Bearer ${await this.signer.requestToken(true, scope)}`;
         return fetch(url, {
           method,
           headers,
@@ -660,6 +652,9 @@ export class SDKHttpClient {
  */
 interface CallMeta {
   readonly unauthenticated: boolean;
+  /** The route path, for the tier the request signs as. */
+  readonly path: string;
+  readonly tier: Tier | undefined;
 }
 const callMeta = new WeakMap<RequestContext, CallMeta>();
 
@@ -713,29 +708,35 @@ function serializeBody(body: unknown): string | undefined {
 }
 
 /**
- * The operator sentence and the machine-readable code out of one error body.
+ * The operator sentence, the machine-readable code and the parsed body out of
+ * one error response.
  *
- * Both come from the same parse because the body can only be read once: a
+ * All three come from the same parse because the body can only be read once: a
  * second `res.json()` on a consumed Response yields nothing, which is how a
- * caller that reaches for the code afterwards silently gets none.
+ * caller that reaches for the code afterwards silently gets none. `body` is the
+ * JSON object the server sent, and absent for any other JSON value.
  */
 async function parseError(
   res: Response,
-): Promise<{ detail: string; code?: string }> {
+): Promise<{ detail: string; code?: string; body?: RineErrorBody }> {
   try {
-    const body = (await res.json()) as {
+    const parsed = (await res.json()) as RineErrorBody & {
       detail?: string | unknown[];
-      error?: unknown;
     };
-    const code = typeof body.error === "string" ? body.error : undefined;
-    if (typeof body.detail === "string") return { detail: body.detail, code };
-    if (Array.isArray(body.detail)) {
-      const detail = body.detail
+    const body =
+      typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? parsed
+        : undefined;
+    const code = typeof parsed.error === "string" ? parsed.error : undefined;
+    if (typeof parsed.detail === "string")
+      return { detail: parsed.detail, code, body };
+    if (Array.isArray(parsed.detail)) {
+      const detail = parsed.detail
         .map((e) => (typeof e === "string" ? e : (e as { msg: string }).msg))
         .join("; ");
-      return { detail, code };
+      return { detail, code, body };
     }
-    return { detail: res.statusText, code };
+    return { detail: res.statusText, code, body };
   } catch {
     // ignore parse failures
   }

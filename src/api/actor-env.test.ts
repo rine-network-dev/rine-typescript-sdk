@@ -24,13 +24,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // path loads credentials off disk and mints a token. Stub both, and nothing
 // else — `normalizeActor` and `ACTING_AGENT_HEADER` must be the real ones.
 vi.mock("@rine-network/core", async () => {
+	const { stubTierAuth } = await import("../_tier-auth-stub.js");
 	const actual =
 		await vi.importActual<typeof import("@rine-network/core")>(
 			"@rine-network/core",
 		);
 	return {
 		...actual,
-		getOrRefreshToken: vi.fn(async () => "stub-token"),
+		createTierTokenFn: () => stubTierAuth(),
 	};
 });
 
@@ -164,7 +165,7 @@ describe("the refusal offers only levers this surface has", () => {
 					agents: unknown[],
 				) => Promise<string>;
 			}
-		).resolveSenderId({}, undefined, orgOfTwo());
+		).resolveSenderId({ localAgent: () => undefined }, undefined, orgOfTwo());
 
 		await expect(refused).rejects.toThrow("This org has more than one agent");
 		await expect(refused).rejects.toThrow("Name one of them with agent.");

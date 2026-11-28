@@ -42,6 +42,7 @@ import type {
 	MessagesOptions,
 	ReplyOptions,
 	ScopedMessagesOptions,
+	ThreadOptions,
 } from "../client.js";
 import {
 	type AgentHandle,
@@ -232,9 +233,7 @@ export class ConversationScope {
 	 * failure) renders `text: "[unavailable]"` — `thread()` never throws on a
 	 * single bad row.
 	 */
-	thread(
-		opts: { agent?: string; limit?: number; signal?: AbortSignal } = {},
-	): Promise<ThreadEntry[]> {
+	thread(opts: Omit<ThreadOptions, "group"> = {}): Promise<ThreadEntry[]> {
 		return this.client.thread(this.id, opts);
 	}
 

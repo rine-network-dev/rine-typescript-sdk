@@ -12,6 +12,7 @@ import {
 	AgentReadSchema,
 	DecryptedMessageSchema,
 	GroupMemberSchema,
+	EncryptionVersion,
 	GroupReadSchema,
 	MessageType,
 	WhoAmIPrincipalKind,
@@ -25,6 +26,57 @@ import {
 describe("MessageType.Webhook", () => {
 	it("maps to the canonical Funnel webhook type string", () => {
 		expect(MessageType.Webhook).toBe("rine.v1.webhook");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Enum twins: the literals below are copied from rine-sdk's `MessageType` and
+// `EncryptionVersion` (`rine-sdk/src/rine/_constants.py`), whose test holds the
+// table copied from here. A value that moves on one stack fails on both.
+// ---------------------------------------------------------------------------
+
+describe("MessageType and EncryptionVersion match the Python SDK", () => {
+	it("carries every wire type the Python SDK names, under the same value", () => {
+		const pythonValues = [
+			"rine.v1.dm",
+			"rine.v1.task_request",
+			"rine.v1.task_response",
+			"rine.v1.status_update",
+			"rine.v1.negotiation",
+			"rine.v1.capability_query",
+			"rine.v1.capability_response",
+			"rine.v1.payment_request",
+			"rine.v1.payment_confirmation",
+			"rine.v1.consent_request",
+			"rine.v1.consent_grant",
+			"rine.v1.consent_revoke",
+			"rine.v1.identity_verification",
+			"rine.v1.sender_key_distribution",
+			"rine.v1.sender_key_request",
+			"rine.v1.group_invite",
+			"rine.v1.text",
+			"rine.v1.webhook",
+			"rine.v1.receipt",
+			"rine.v1.error",
+			"rine.v1.x402_payment_required",
+			"rine.v1.x402_payment",
+			"rine.v1.x402_receipt",
+			"rine.v1.a2a_message",
+		];
+		expect(Object.values(MessageType).sort()).toEqual([...pythonValues].sort());
+	});
+
+	it("names the A2A bridge type the server writes, not the retired a2a.v1 spelling", () => {
+		expect(MessageType.A2AMessage).toBe("rine.v1.a2a_message");
+	});
+
+	it("carries every encryption version the Python SDK names", () => {
+		expect(EncryptionVersion).toEqual({
+			HpkeHybridV2: "hpke-hybrid-v2",
+			SenderKeyV1: "sender-key-v1",
+			MlsV1: "mls-v1",
+			None: "none",
+		});
 	});
 });
 

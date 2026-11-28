@@ -347,6 +347,33 @@ describe("GroupsResource.resumeMlsAdmission", () => {
     expect(result.added).toBe(3);
   });
 
+  it("founds a group whose ratchet tree was never founded, then seats its roster", async () => {
+    // The Python twin `group_resume._resume` branches on the latch the same
+    // way: an unlatched group has no state to continue from. Before this, the
+    // call reached `resumeMlsGroupAdmission`, which needs local state, and the
+    // caller got "no MLS state for <uuid>" for a group that had none to lose.
+    initMlsGroupMock.mockResolvedValue({
+      epoch: 1,
+      commits: 1,
+      added: 2,
+      outcomes: [],
+    });
+    const { http } = makeHttp(() => group({ mls_group_id: null }));
+    const groups = new GroupsResource(http, makeMessages());
+
+    const result = await groups.resumeMlsAdmission(GROUP_ID, { reclaim: true });
+
+    expect(initMlsGroupMock).toHaveBeenCalledWith(
+      CONFIG_DIR,
+      ADMIN_ID,
+      GROUP_ID,
+      expect.anything(),
+      { "X-Rine-Agent": ADMIN_ID },
+    );
+    expect(resumeMlsGroupAdmissionMock).not.toHaveBeenCalled();
+    expect(result.added).toBe(2);
+  });
+
   it("refuses an open group in the sender-key words, naming its handle", async () => {
     // The refusal a connector's model actually reads. Without the guard the
     // call reaches the native core and comes back "no MLS state for <uuid>" —
@@ -362,6 +389,7 @@ describe("GroupsResource.resumeMlsAdmission", () => {
     await expect(
       groups.resumeMlsAdmission(GROUP_ID, { reclaim: true }),
     ).rejects.toThrow(notAnMlsGroupResume("#dev@acme.rine.network"));
+    expect(initMlsGroupMock).not.toHaveBeenCalled();
     expect(resumeMlsGroupAdmissionMock).not.toHaveBeenCalled();
   });
 

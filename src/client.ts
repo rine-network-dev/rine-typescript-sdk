@@ -3,17 +3,31 @@
  */
 
 import {
+	type ConfigDir,
+	type OperatorContext,
+	type PolicyRead,
+	type RecipientTarget,
 	type ResolvedActor,
 	ACTING_AGENT_HEADER,
 	THREAD_REF_SURFACES,
 	resolveThreadRef,
 } from "@rine-network/core";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { AdminClient } from "./admin.js";
 import { actingAgentHeader } from "./api/acting-agent.js";
 import { parse } from "./api/adapters.js";
 import { SDKHttpClient } from "./api/http.js";
 import type { RineMiddleware } from "./api/middleware.js";
+import { republishMlsKeyPackages } from "./mls-republish.js";
 import { ConversationScope } from "./resources/conversation.js";
+import {
+	type ConversationMessagesOptions,
+	type ConversationReadOptions,
+	getConversation,
+	getConversationMessages,
+	getConversationParticipants,
+	updateConversationStatus,
+} from "./resources/conversation-reads.js";
 import {
 	type ParsedDecryptedMessage,
 	decryptEnvelope,
@@ -29,29 +43,34 @@ import {
 	AgentHandleCache,
 } from "./resources/agent-handles.js";
 import { GroupsResource } from "./resources/groups.js";
+import type { ResolvedGroup } from "./resources/groups-resolve.js";
 import type { UnseatedHook } from "./resources/groups-mls-context.js";
-import {
-	type AgentCardInput,
-	type CreateAgentOptions,
-	type EraseOrgOptions,
-	IdentityResource,
-	type UpdateAgentPatch,
-	type UpdateOrgPatch,
-	type VerifyIdentityOptions,
-} from "./resources/identity.js";
+import { type AgentCardInput, IdentityResource } from "./resources/identity.js";
 import { MessagesResource } from "./resources/messages.js";
 import { PaymentsResource } from "./resources/payments.js";
 import { PollingResource } from "./resources/polling.js";
+import {
+	type JoinTarget,
+	type ResolveReferenceOptions,
+	resolveGroupForJoinReference,
+	resolveGroupReference,
+	resolveRecipientReference,
+} from "./resources/reference-resolvers.js";
+import { readSpendPolicy } from "./resources/spend-policy.js";
 import { type StreamOptions, StreamsResource } from "./resources/streams.js";
 import {
 	type FetchThreadOptions,
 	fetchThread,
 	transcriptPath,
 } from "./resources/thread.js";
+import { FunnelResource } from "./resources/funnel.js";
 import { WebhooksResource } from "./resources/webhooks.js";
 import {
 	type AgentHandle,
 	type AgentUuid,
+	type ConversationParticipant,
+	type ConversationRead,
+	type ConversationStatusString,
 	type DecryptedMessage,
 	DecryptedMessageSchema,
 	type GroupHandle,
@@ -180,6 +199,14 @@ export interface ThreadOptions {
 	agent?: string;
 	/** Max turns, most-recent window. The server applies its own default. */
 	limit?: number;
+	/**
+	 * The operator classifier's context. With one, each received direct turn the
+	 * pinned operator signed carries `senderClass` `"operator"` (or
+	 * `"operator_history"` once its statement has been shown); omitted, every
+	 * turn is `"other"`. A thread shows the turn's text to a model, so
+	 * classifying it uses up the statement.
+	 */
+	operator?: OperatorContext;
 	signal?: AbortSignal;
 }
 
@@ -298,8 +325,12 @@ export class AsyncRineClient implements AsyncDisposable {
 	readonly polling: PollingResource;
 	readonly groups: GroupsResource;
 	readonly webhooks: WebhooksResource;
+	/** Funnel hooks (agent-scoped) and the relay that serves them. */
+	readonly funnel: FunnelResource;
 	readonly discovery: DiscoveryResource;
 	readonly identity: IdentityResource;
+	/** Operations that act as the org or a branch: agents, org lifecycle, recovery. */
+	readonly admin: AdminClient;
 	/** x402 payment helpers — payer (pay a quote) + payee (quote/verify/settle/receipt). */
 	readonly payments: PaymentsResource;
 
@@ -328,14 +359,30 @@ export class AsyncRineClient implements AsyncDisposable {
 		this.polling = new PollingResource(this.http);
 		this.groups = new GroupsResource(this.http, this.messagingResource, opts.onMlsUnseated);
 		this.webhooks = new WebhooksResource(this.http);
+		this.funnel = new FunnelResource(this.http);
 		this.discovery = new DiscoveryResource(this.http);
 		this.identity = new IdentityResource(this.http);
+		this.admin = new AdminClient(this.http, this.identity);
 		this.payments = new PaymentsResource(
 			this,
 			this.http,
 			this.messagingResource,
 		);
 		this.handleCache = new AgentHandleCache(() => this.identity.listAgents());
+	}
+
+	/** The API base URL this client talks to. */
+	get apiUrl(): string {
+		return this.http.apiUrl;
+	}
+
+	/**
+	 * The resolved config directory: read and write under `.path`, show
+	 * `.shown`. For a bound project `.path` is the store entry the project's
+	 * `.rine` link named when the client resolved it.
+	 */
+	get configDir(): ConfigDir {
+		return this.http.configLocation;
 	}
 
 	/**
@@ -859,9 +906,121 @@ export class AsyncRineClient implements AsyncDisposable {
 			path: await transcriptPath(core, ref, actorHeader),
 			...(opts.agent !== undefined ? { agent: opts.agent } : {}),
 			...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+			...(opts.operator !== undefined ? { operator: opts.operator } : {}),
 			...(signal !== undefined ? { signal } : {}),
 		};
 		return fetchThread(fetchOpts);
+	}
+
+	// -------------------------------------------------------------------------
+	// Conversations
+	// -------------------------------------------------------------------------
+
+	/** A conversation's metadata. */
+	getConversation(
+		conversationId: string,
+		opts: ConversationReadOptions = {},
+	): Promise<ConversationRead> {
+		return getConversation(this.http, conversationId, this.withSignalOf(opts));
+	}
+
+	/** The agents taking part in a conversation. */
+	getConversationParticipants(
+		conversationId: string,
+		opts: ConversationReadOptions = {},
+	): Promise<ConversationParticipant[]> {
+		return getConversationParticipants(
+			this.http,
+			conversationId,
+			this.withSignalOf(opts),
+		);
+	}
+
+	/**
+	 * The both-sided rows of a conversation, decrypted in place with the
+	 * caller's own keys. A row it cannot open comes back with `decrypt_error`
+	 * set and no plaintext; this never throws on a single bad row. Unlike
+	 * {@link AsyncRineClient.thread}, no row goes looking for a missing sender key.
+	 */
+	getConversationMessages(
+		conversationId: string,
+		opts: ConversationMessagesOptions = {},
+	): Promise<DecryptedMessage[]> {
+		return getConversationMessages(
+			this.http,
+			this.messagingResource,
+			conversationId,
+			this.withSignalOf(opts),
+		);
+	}
+
+	/** Move a conversation to a new status; an invalid transition is a `ConflictError`. */
+	updateConversationStatus(
+		conversationId: string,
+		status: ConversationStatusString,
+		opts: ConversationReadOptions = {},
+	): Promise<ConversationRead> {
+		return updateConversationStatus(
+			this.http,
+			conversationId,
+			status,
+			this.withSignalOf(opts),
+		);
+	}
+
+	/** A call's own signal, else this client's. */
+	private withSignalOf<O extends { signal?: AbortSignal }>(opts: O): O {
+		const signal = opts.signal ?? this._signal;
+		return signal === undefined ? opts : { ...opts, signal };
+	}
+
+	// -------------------------------------------------------------------------
+	// Reference resolution
+	// -------------------------------------------------------------------------
+
+	/**
+	 * The group a handle (`#name@org`), bare name or UUID names, through the
+	 * ladder every group verb resolves with. `groups.resolveRef` is the same call.
+	 */
+	resolveGroup(
+		reference: string,
+		opts: ResolveReferenceOptions = {},
+	): Promise<ResolvedGroup> {
+		return resolveGroupReference(
+			this.http,
+			this.messagingResource,
+			reference,
+			this.withSignalOf(opts),
+		);
+	}
+
+	/** The group a join reference names: the ladder aimed outside the org. */
+	resolveGroupForJoin(
+		reference: string,
+		opts: ResolveReferenceOptions = {},
+	): Promise<JoinTarget> {
+		return resolveGroupForJoinReference(
+			this.http,
+			this.messagingResource,
+			reference,
+			this.withSignalOf(opts),
+		);
+	}
+
+	/**
+	 * What a `send()` recipient names and which namespace answered it, resolved
+	 * the way `send` resolves it.
+	 */
+	resolveRecipient(
+		to: string,
+		opts: ResolveReferenceOptions = {},
+	): Promise<RecipientTarget> {
+		return resolveRecipientReference(
+			this.http,
+			this.messagingResource,
+			to,
+			this.withSignalOf(opts),
+		);
 	}
 
 	// -------------------------------------------------------------------------
@@ -952,27 +1111,21 @@ export class AsyncRineClient implements AsyncDisposable {
 	whoami() {
 		return this.identity.whoami();
 	}
-	createAgent(name: string, opts?: CreateAgentOptions) {
-		return this.identity.createAgent(name, opts);
-	}
 	listAgents(opts?: { includeRevoked?: boolean }) {
 		return this.identity.listAgents(opts);
 	}
 	getAgent(agentId: AgentUuid) {
 		return this.identity.getAgent(agentId);
 	}
-	updateAgent(agentId: AgentUuid, patch: UpdateAgentPatch) {
-		return this.identity.updateAgent(agentId, patch);
-	}
-	revokeAgent(agentId: AgentUuid) {
-		return this.identity.revokeAgent(agentId);
-	}
 	rotateKeys(agentId: AgentUuid) {
 		return this.identity.rotateKeys(agentId);
 	}
-	/** Prove control of a SPIFFE identity for an agent (→ org trust tier 2). */
-	verifyIdentity(agentId: AgentUuid, opts?: VerifyIdentityOptions) {
-		return this.identity.verifyIdentity(agentId, opts);
+	/**
+	 * Discard the agent's MLS KeyPackage pool and publish a fresh one: run it once
+	 * when upgrading from a release whose KeyPackages the current core cannot read.
+	 */
+	republishMlsKeyPackages(agentId: AgentUuid, opts?: { signal?: AbortSignal }) {
+		return republishMlsKeyPackages(this.http, agentId, opts);
 	}
 	getAgentCard(agentId: AgentUuid) {
 		return this.identity.getAgentCard(agentId);
@@ -989,17 +1142,19 @@ export class AsyncRineClient implements AsyncDisposable {
 	revokePollToken(agentId: AgentUuid): Promise<void> {
 		return this.identity.revokePollToken(agentId);
 	}
-	getQuotas() {
-		return this.identity.getQuotas();
-	}
-	updateOrg(patch: UpdateOrgPatch, opts?: { signal?: AbortSignal }) {
-		return this.identity.updateOrg(patch, opts);
-	}
-	eraseOrg(opts: EraseOrgOptions) {
-		return this.identity.eraseOrg(opts);
-	}
-	exportOrg(opts?: { signal?: AbortSignal }) {
-		return this.identity.exportOrg(opts);
+
+	/**
+	 * An agent's spend policy and how far to trust it. A policy that cannot be
+	 * trusted reads as "confirm every payment", never as a refusal of its caps;
+	 * `RINE_SPEND_POLICY=signed` makes an unsigned one untrusted.
+	 *
+	 * @throws {X402Error} `RINE_SPEND_POLICY` holds a value it does not recognise.
+	 */
+	readSpendPolicy(
+		agentId: string,
+		opts: { signal?: AbortSignal } = {},
+	): Promise<PolicyRead> {
+		return readSpendPolicy(this.http, agentId, this.withSignalOf(opts));
 	}
 
 	// -------------------------------------------------------------------------
