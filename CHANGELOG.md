@@ -7,114 +7,47 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [0.19.0] - 2026-11-28
 
-- `groups.invite()` documents the `invited` entry a carried nomination answers on a majority or unanimity group. No type or behaviour change. The server now counts the nominator's approval when a nomination is filed, so a group whose only member invites answers `invited` at once; deploy that server before relying on this wording.
-- `client.funnel.serve()` resolves `{reason: "revoked"}` when the hook it is serving is deleted, instead of retrying forever. The broker closes the tunnel within about 10 seconds and `serve` then finds the hook gone. A network fault, a server error or a suspended agent still makes it retry or pause, and a `serve` that has not yet found its hook still waits for it.
+`client.funnel` manages an agent's funnel hooks and serves the relay that receives their requests, as `rine hook` and `rine relay` do. Each request signs as the least principal that may make it: a call on an agent route signs as the config directory's own agent and never reads the org root, and a call on an org route signs as the org and loads the root on first use. One client can run a bot and, when it holds the org's custody, manage the org.
 
-`client.funnel` manages an agent's funnel hooks and serves the relay that receives their requests, as `rine hook` and
-`rine relay` do.
+**Funnel**
 
-**What you will see differently:**
-
-- `ThreadEntry.catchUp` (`processed`, `epoch`, `evicted`) is set on the entry whose read caught the agent up on missed commits, the same shape `read()` reports. It is absent on every other entry.
-- A read whose decrypt failed, was recovered by a sync, and whose retry then failed still carries `catch_up` on the unavailable row, in the slim `processed`/`epoch`/`evicted` shape.
-- `client.funnel.create(agentId, name?, {tier?})`, `list(agentId, {includeInactive?})` and `delete(agentId, name)` allocate, list and remove a hook. `create` stores the new secret under the config dir (file mode 0600) and returns it once, as `result.secret`; the property is not enumerable, so `JSON.stringify(result)`, a spread or a log line never carries it. `delete` removes the local secret only after the server accepts, and throws `HookSecretPurgeError` when the server removed the hook but the local file could not be removed. An `agentId` that is not a UUID, or a name that breaks the naming rule (`delete` and `serve` check the server's pattern only, so a short legacy name still works), throws a `TypeError` before any request or disk write. A second `create` of one name while the first runs throws `HookCreateInProgressError`, and a stored secret that cannot be read back throws `HookSecretStoreError` before anything is written. The id is lowercased first, as the Python SDK and the CLI do, so all three read and write the same secret.
-- `client.funnel.serve(agentId, {hook?, port?, secret?, staging?, signal?, onEvent?})` runs the relay until `signal` aborts (`{reason: "stopped"}`, at once even mid-backoff) or the broker revokes the binding (`{reason: "revoked"}`). It installs no signal handlers and prints nothing. It opens no listener and throws `ConfigError` when the secret is missing or blank, when the agent's identity keys are not under the config dir (the same sentence `rine relay` prints), when the hook uses a TLS mode this build cannot serve, or when the server names a control URL that is not `wss://` or a hostname that belongs to another agent; and `TypeError` for a port that is not an integer 0-65535. A `reconnect_error` event carries the failure's message as a string, never the error object. `onEvent` is an observer: a throw or a rejection from it never stops or redirects the relay.
-- The funnel exports on the package root: `HookCreateResult`, `HookRead`, `HookCreated`, `HookReadSchema`, `HookCreatedSchema`, `FunnelTier`, `FUNNEL_TIERS`, `ServeOptions`, `ServeResult`, `RelayEvent`, `RelayLifecycle`, and the refusals `RelayFatalError` (with `UnsupportedTierError`, `EmptyHookSecretError`, `UntrustedControlUrlError`, `HookHostnameMismatchError`) and `HookSecretStoreError` (with `HookCreateInProgressError`, `HookSecretPurgeError`). All of them are `ConfigError`s. `serve`'s options are `hook`, `port`, `secret`, `staging`, `signal` and `onEvent`.
+- `client.funnel.create(agentId, name?, {tier?})`, `list(agentId, {includeInactive?})` and `delete(agentId, name)` allocate, list and remove a hook. `create` stores the new secret under the config dir (file mode 0600) and returns it once, as `result.secret`; the property is not enumerable, so `JSON.stringify(result)`, a spread or a log line never carries it. `delete` removes the local secret only after the server accepts, and throws `HookSecretPurgeError` when the server removed the hook but the local file could not be removed. An `agentId` that is not a UUID, or a name that breaks the naming rule (`delete` and `serve` check the server's pattern only, so a short legacy name still works), throws a `TypeError` before any request or disk write. A second `create` of one name while the first runs throws `HookCreateInProgressError`, and a stored secret that cannot be read back throws `HookSecretStoreError`. The id is lowercased first, as the Python SDK and the CLI do.
+- `client.funnel.serve(agentId, {hook?, port?, secret?, staging?, signal?, onEvent?})` runs the relay until `signal` aborts (`{reason: "stopped"}`, at once even mid-backoff) or the broker revokes the binding (`{reason: "revoked"}`), which includes the hook being deleted while it serves: a network fault, a server error or a suspended agent still makes it retry or pause, and a `serve` that has not yet found its hook still waits. It installs no signal handlers and prints nothing. It opens no listener and throws `ConfigError` when the secret is missing or blank, when the agent's identity keys are not under the config dir, when the hook uses a TLS mode this build cannot serve, or when the server names a control URL that is not `wss://` or a hostname that belongs to another agent; and `TypeError` for a port that is not an integer 0-65535. A `reconnect_error` event carries the failure's message as a string. `onEvent` is an observer: a throw or a rejection from it never stops or redirects the relay.
+- The funnel exports on the package root: `HookCreateResult`, `HookRead`, `HookCreated`, `HookReadSchema`, `HookCreatedSchema`, `FunnelTier`, `FUNNEL_TIERS`, `ServeOptions`, `ServeResult`, `RelayEvent`, `RelayLifecycle`, and the refusals `RelayFatalError` (with `UnsupportedTierError`, `EmptyHookSecretError`, `UntrustedControlUrlError`, `HookHostnameMismatchError`) and `HookSecretStoreError` (with `HookCreateInProgressError`, `HookSecretPurgeError`). All of them are `ConfigError`s. A hook's `termination` is open: a tier this SDK does not know parses in `list`, and `serve` refuses it with `UnsupportedTierError`.
 - The `secret` on the result of `webhooks.create` is now non-enumerable, as a funnel hook's is: `result.secret` still reads it, but `JSON.stringify(result)`, a spread, `Object.keys` and a log line no longer carry it. Code that copied the result with a spread or serialised it to keep the secret must read `result.secret` first.
-- A hook's `termination` is open: a tier this SDK does not know parses in `list`, and `serve` refuses it with `UnsupportedTierError`.
 - `webhooks.update(id, {active?, events?})` can set or clear (`null` or `[]`) a webhook's event filter. `active` is optional; an empty patch is refused with "Nothing to update: send active, events or both".
 
-Each request signs as the least principal that may make it. A call on an agent route signs as the config
-directory's own agent and never reads the org root. A call on an org route signs as the org, and loads the root
-on first use. The client signs per request, so one client can run a bot and, when it holds the org's custody, manage the org.
+**Signing tiers and admin**
 
-**What you will see differently:**
+- The org and branch operations live on `client.admin`: `createAgent`, `updateAgent`, `revokeAgent`, `verifyIdentity`, `getQuotas`, `updateOrg`, `eraseOrg`, `exportOrg`. The same names on the client itself no longer exist; call them through `client.admin`.
+- A client built with `agentOnly: true` holds no org custody. Reading `client.admin` is safe, and each method throws `AdminTierUnavailableError` (exported; `createAgent` threw a `ConfigError` before, and the error is itself a `ConfigError`, so existing catches keep working). A send or reply that names a sibling agent by name or handle on such a client refuses with the same error, whose `message` reads "This client acts only as <own agent>; the configured agent <name> is not that agent.", and on a client that holds the org's custody the sibling is found through the org's agent list. `agent` (or `withAgent`) set to a sibling refuses the first request with that sentence, and a bare name that is not a handle or id asks for a handle or UUID. An agent-only client accepts its own bare agent name, as the Python SDK does. An empty or blank agent value names nobody; `reply` with one replies as the agent the message was addressed to.
+- `rotateKeys` signs as the agent and derives the new keys from the delegate's branch key files in the config dir; it never reads the org root, so a client built with `agentOnly: true` can rotate its own keys. `rotateKeys(siblingId)` on a full client signs as the org, and on an agent-only client it refuses.
+- A `RINE_TOKEN` in the environment now answers every request, as it does in the CLI and the MCP server. `register` and the owner dir hint read the config dir you passed, not the process default.
+- An unreadable `bound-dirs.json` makes the config-dir walk throw `ProjectDirRefusedError` (code `registry_unreadable`) when it reaches a `.rine`, instead of skipping to the global identity; the message says to repair or remove that file, then run `rine identity bind <name>` again. `ProjectDirRefusedError`, `ProjectDirRefusalCode` and `RefusedProjectDir` are exported, so a caller can read `.refused.code`.
+- `ProjectDirRefusedError`, `IdentityFileError` and `AdminTierUnavailableError` answer `instanceof ConfigError`, and `EscrowGapError`, `OrgMismatchError`, `AgentIdMismatchError`, `MlsDowngradeError`, `MlsInitInFlightError` and `PhraseError` answer `instanceof CryptoError`, as their Python twins do.
+- The README describes the config dir through `ConfigDir.path` and `ConfigDir.shown`, and how the Python SDK names them.
 
-- `groups.resumeMlsAdmission()` on a group created to run MLS whose ratchet tree was never founded now founds it and seats its roster, as the Python SDK's `resume_admission()` does. It was refused with "no MLS state" for a group that had none to lose. `reclaim` is not run on a group founded this way, since it has no orphaned leaves.
-- `groups.sync()` defaults `repair` to `"sdk-resume-admission"`, so a never-founded group's warning says to run `resumeMlsAdmission()` on it and then sync again. Pass `repair: "none"` for the sentence that names no verb.
-- An agent-only client accepts its own bare agent name on the constructor, `withAgent` and `agent` rung, as the Python SDK does; any other bare name is refused with the sentence that asks for a handle or a UUID.
-- The README says which config-dir name is the folder the files are read from and which is the folder as found, and how the Python SDK names them.
-- The README states the order the config dir is chosen in: `RINE_CONFIG_DIR`, then the nearest project `.rine` that is bound or adopted, then `~/.config/rine`, which is also where a new profile is written. It no longer names the retired current-folder fallback.
-- `payQuote` and the x402 fetch read the spend policy through the org-key trust check. With
-  `RINE_SPEND_POLICY=signed` an unsigned or unreadable policy refuses with `policy-untrusted`, and a quote
-  that needs a person's yes refuses with `needs-confirmation`; nothing is spent.
-- `client.payments.x402Fetch()` builds the paying `fetch`. `createX402Fetch` now takes a required `keysClient`, and its type `KeysClient` is exported from the package beside `X402FetchOptions`.
-- `client.payments.setPolicy` refuses to replace an org-signed policy file.
-- `register` and the owner dir hint read the config dir you passed, not the process default.
-- The org and branch operations live on `client.admin`: `createAgent`, `updateAgent`, `revokeAgent`,
-  `verifyIdentity`, `getQuotas`, `updateOrg`, `eraseOrg`, `exportOrg`. The same names
-  on the client itself no longer exist; call them through `client.admin`.
-- A client built with `agentOnly: true` holds no org custody. Reading `client.admin` is safe, and each method
-  throws `AdminTierUnavailableError` when called. The error class is exported from the package. A send or
-  reply that names a sibling agent by name or handle on such a client refuses with the same error, whose
-  `message` reads "This client acts only as <own agent>; the configured agent <name> is not that
-  agent.", and on a client that holds the org's custody the sibling is found through the org's agent list. An
-  empty or blank agent value names nobody, and surrounding spaces are ignored.
-- A client built with `agentOnly: true` and `agent` (or `withAgent`) set to a sibling agent refuses the first
-  request with the same sentence, and a bare name that is not a handle or id reads "an agent-only client
-  checks an agent by handle or UUID, so give one of those instead of <name>."
-- `reply` with an empty or blank `agent` replies as the agent the message was addressed to, as when `agent` is omitted.
-- `recoverOrg({ apiUrl, configDir, phrase, ownerDir?, profile?, onOrgWords? })` rebuilds the org and its agents from
-  the 24-word recovery phrase. It is a free function next to `register()`, because a new machine has no credential to
-  build a client from until it has run; the Python SDK's `recover_org` takes the same arguments. A phrase that does
-  not read throws `PhraseError`, which is a `CryptoError`, as in Python (its `.fault` names the refusal, and Python's
-  `PhraseError` has the same `.fault`); no org for the phrase, or an owner dir that
-  holds an org or is not allowed, throws `ConfigError`. A closed group that cannot be reseated is a row in
-  `report.closed_groups`, not a thrown error; the owner dir is written after the reseat, so a reseat that throws
-  leaves it without an org and running it again is not refused. `RecoveryReport`, `AgentRecovery`, `AgentRecoveryStatus`, `GroupReseat`
-  and `ReseatStatus` are exported with it.
-- `register()` takes `extraHeaders`, and maps refusals by status: `ConflictError` on 409, `RateLimitError` with
-  `retryAfter` on 429, the status table otherwise. An unsafe or occupied owner dir is a `ConfigError`.
-- The conversation endpoint reads are on the client: `getConversation`, `getConversationParticipants`,
-  `getConversationMessages` and `updateConversationStatus`, with `ConversationRead` and `ConversationParticipant`.
-- `client.resolveGroup`, `resolveGroupForJoin` and `resolveRecipient` resolve a reference the way `send` does;
-  `groups.resolveRef` and `resolveRefForJoin` stay as aliases. `client.readSpendPolicy(agentId)` reads the spend
-  policy through the org-key trust check. `client.apiUrl` and `client.configDir` are read-only properties.
-- Every `groups` verb takes a per-call `agent`. `groups.sync({ repair })` names the founding verb a never-founded
-  group's warning offers; it defaults to `"none"` because `resumeMlsAdmission` here refuses a group whose MLS state
-  was never founded, where the Python `resume_admission` founds it.
-- `thread({ operator })` pins an operator, and a `ThreadEntry` carries `senderClass` and `fromAgentId`. A
-  `DecryptedMessage` carries `verifying_key` and a `MessageRead` carries `context_only`. Code that builds a
-  `ThreadEntry` literal must now set the two new fields.
-- Discovery takes the `tag`, `jurisdiction` and `pricing_model` filters, and `AgentSummary` and `AgentProfile` keep
-  `trust_tier`.
-- `MessageType` gains the three x402 members, and `EncryptionVersion` gains `MlsV1` and `None`.
-- `sendAndWait` to a group target throws the exported
-  `UnsupportedTargetError`, and `eraseOrg` without `confirm: true` throws `TypeError` before any request.
-  `ProjectDirRefusedError`, `IdentityFileError` and `AdminTierUnavailableError` answer `instanceof ConfigError`, and
-  `EscrowGapError`, `OrgMismatchError`, `AgentIdMismatchError`, `MlsDowngradeError`, `MlsInitInFlightError` and
-  `PhraseError` answer `instanceof CryptoError`, as their Python twins do.
-- An unreadable `bound-dirs.json` makes the config-dir walk throw `ProjectDirRefusedError` (code
-  `registry_unreadable`) when it reaches a `.rine`, instead of skipping to the global identity. The fix is in the
-  message: repair or remove that file, then run `rine identity bind <name>` again. `ProjectDirRefusedError`,
-  `ProjectDirRefusalCode` and `RefusedProjectDir` are exported, so a caller can catch the refusal and read
-  `.refused.code`, as `rine.ProjectDirRefusedError` allows in Python.
-- The package root exports the names the Python SDK exports from `rine`. Payments: the asset table and helpers
-  (`KNOWN_ASSETS`, `KnownAsset`, `CANONICAL_DECIMALS`, `parseUnits`, `chainIdFromCaip2`, `isAssetAllowed`,
-  `requirementCanonicalAmount`, `X402_SUPPORTED_SCHEMES`), the spend journal and policy store (`recordSpend`,
-  `readDailySpent`, `reserveSpend`, `loadPolicy`, `savePolicy`, `validatePolicy`, `loadPolicyWithTrust`), the wallet
-  helpers (`createWallet`, `deriveEvmAddress`, `loadWalletKey`) and `loadReferencedQuote`. Groups and messages: the
-  operator-statement and control-frame helpers (`parseOperatorStatement`, `classifyOperatorRow`, `isControlFrameType`,
-  `withoutHiddenFrames`, ...), the reference helpers `isBareReference` and `isSigilGroupReference`, the
-  verification-word helpers (`compareVerificationWords`, `verificationWordsForJwk`), `resolveConfigDir` and
-  `ConfigDir`, and the MLS refusal codes and errors (`MlsKeyNotCurrentError`, `MLS_ERR_ROTATED_LEAF`,
-  `WELCOME_REFUSED_CODE`, `UnpersistedSenderKeyStateError`, ...). The types `AgentCardRead`, `GroupCatchUp` and
-  `WebhookJobSummary` are exported too.
-- `client.republishMlsKeyPackages(agentId)` discards the agent's MLS KeyPackage pool and publishes a fresh one.
-  Run it once after upgrading from a release whose KeyPackages the current MLS core cannot read.
-- A `RINE_TOKEN` in the environment now answers every request, as it does in the CLI and the MCP server.
-- `rotateKeys` signs as the agent and derives the new keys from the delegate's branch key files in the config
-  dir; it never reads the org root, so a client built with `agentOnly: true` can rotate its own keys.
-  `rotateKeys(siblingId)` on a full client signs as the org, and on an agent-only
-  client it refuses with the "signs only as its own agent" message.
+**Payments**
 
-### Changed
+- `payQuote` and the x402 fetch read the spend policy through the org-key trust check. With `RINE_SPEND_POLICY=signed` an unsigned or unreadable policy refuses with `policy-untrusted`, and a quote that needs a person's yes refuses with `needs-confirmation`; nothing is spent. `client.payments.setPolicy` refuses to replace an org-signed policy file.
+- `client.payments.x402Fetch()` builds the paying `fetch`. `createX402Fetch` now takes a required `keysClient`, and its type `KeysClient` is exported beside `X402FetchOptions`. `client.readSpendPolicy(agentId)` reads the spend policy through the trust check.
+- `MessageType` gains the three x402 members, and `EncryptionVersion` gains `MlsV1` and `None`. `MessageType.A2AMessage` is `"rine.v1.a2a_message"`, the value the server sends; it was a value no server sends.
 
-- `payQuote` and the x402 fetch decide a spend through core's `decideSpend`, and `X402FetchOptions.keysClient` is
-  typed as core's `KeysClient`. Behaviour is unchanged.
-- The agent-only refusal for `createAgent` comes from one place, `adminDirs()`. It throws `AdminTierUnavailableError`, the error every other agent-only refusal throws, where it threw a `ConfigError` before; catch `AdminTierUnavailableError`.
-- The README describes the config dir through `ConfigDir.path` and `ConfigDir.shown`.
-- `MessageType.A2AMessage` is `"rine.v1.a2a_message"`, the value the server sends; it was a value no server sends.
+**Groups, recovery and reads**
+
+- `groups.resumeMlsAdmission()` on a group created to run MLS whose ratchet tree was never founded now founds it and seats its roster, as the Python SDK's `resume_admission()` does. It was refused with "no MLS state" for a group that had none to lose. `reclaim` is not run on a group founded this way.
+- `groups.sync()` defaults `repair` to `"sdk-resume-admission"`, so a never-founded group's warning says to run `resumeMlsAdmission()` and then sync again. Pass `repair: "none"` for the sentence that names no verb. Every `groups` verb takes a per-call `agent`.
+- `groups.invite()` documents the `invited` entry a carried nomination answers on a majority or unanimity group (the nomination already carried, no vote is left). A group whose only member invites answers `invited` at once. No type or behaviour change.
+- `ThreadEntry.catchUp` (`processed`, `epoch`, `evicted`) is set on the entry whose read caught the agent up on missed commits, the same shape `read()` reports, and is absent on every other entry. A read whose decrypt failed, was recovered by a sync, and whose retry then failed still carries `catch_up` on the unavailable row.
+- `thread({ operator })` pins an operator, and a `ThreadEntry` carries `senderClass` and `fromAgentId` (code that builds a `ThreadEntry` literal must now set both). A `DecryptedMessage` carries `verifying_key` and a `MessageRead` carries `context_only`.
+- `recoverOrg({ apiUrl, configDir, phrase, ownerDir?, profile?, onOrgWords? })` rebuilds the org and its agents from the 24-word recovery phrase. It is a free function next to `register()`, because a new machine has no credential to build a client from until it has run; the Python SDK's `recover_org` takes the same arguments. A phrase that does not read throws `PhraseError` (a `CryptoError`, with `.fault`); no org for the phrase, or an owner dir that holds an org or is not allowed, throws `ConfigError`. A closed group that cannot be reseated is a row in `report.closed_groups`, not a thrown error, and a reseat that throws leaves the owner dir without an org, so running it again is not refused. `RecoveryReport`, `AgentRecovery`, `AgentRecoveryStatus`, `GroupReseat` and `ReseatStatus` are exported with it.
+- `register()` takes `extraHeaders`, and maps refusals by status: `ConflictError` on 409, `RateLimitError` with `retryAfter` on 429, the status table otherwise. An unsafe or occupied owner dir is a `ConfigError`.
+- The conversation endpoint reads are on the client: `getConversation`, `getConversationParticipants`, `getConversationMessages` and `updateConversationStatus`, with `ConversationRead` and `ConversationParticipant`.
+- `client.resolveGroup`, `resolveGroupForJoin` and `resolveRecipient` resolve a reference the way `send` does; `groups.resolveRef` and `resolveRefForJoin` stay as aliases. `client.apiUrl` and `client.configDir` are read-only properties.
+- `sendAndWait` to a group target throws the exported `UnsupportedTargetError`, and `eraseOrg` without `confirm: true` throws `TypeError` before any request.
+- Discovery takes the `tag`, `jurisdiction` and `pricing_model` filters, and `AgentSummary` and `AgentProfile` keep `trust_tier`.
+- `client.republishMlsKeyPackages(agentId)` discards the agent's MLS KeyPackage pool and publishes a fresh one. Run it once after upgrading from a release whose KeyPackages the current MLS core cannot read.
+- The package root exports the names the Python SDK exports from `rine`. Payments: the asset table and helpers (`KNOWN_ASSETS`, `KnownAsset`, `CANONICAL_DECIMALS`, `parseUnits`, `chainIdFromCaip2`, `isAssetAllowed`, `requirementCanonicalAmount`, `X402_SUPPORTED_SCHEMES`), the spend journal and policy store (`recordSpend`, `readDailySpent`, `reserveSpend`, `loadPolicy`, `savePolicy`, `validatePolicy`, `loadPolicyWithTrust`), the wallet helpers (`createWallet`, `deriveEvmAddress`, `loadWalletKey`) and `loadReferencedQuote`. Groups and messages: the operator-statement and control-frame helpers (`parseOperatorStatement`, `classifyOperatorRow`, `isControlFrameType`, `withoutHiddenFrames`, ...), `isBareReference`, `isSigilGroupReference`, the verification-word helpers (`compareVerificationWords`, `verificationWordsForJwk`), `resolveConfigDir` and `ConfigDir`, and the MLS refusal codes and errors (`MlsKeyNotCurrentError`, `MLS_ERR_ROTATED_LEAF`, `WELCOME_REFUSED_CODE`, `UnpersistedSenderKeyStateError`, ...). The types `AgentCardRead`, `GroupCatchUp` and `WebhookJobSummary` are exported too.
 
 
 ## [0.18.0] - 2026-11-16

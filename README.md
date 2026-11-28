@@ -81,7 +81,7 @@ console.log(result.payment.id);   // the sent rine.v1.x402_payment
 
 `pay` selects a requirement under the spend policy, signs the EIP-3009 authorisation, reserves the spend, and replies in the same thread. It throws an `X402Error` when the policy refuses the quote, or when the quote's sender is not `verified` (`inauthentic-sender`, or the retryable `sender-unverifiable` when the sender's key could not be read). The payee side — `client.payments.quote()` / `fulfill(payment, { facilitator })` — issues quotes and verifies, settles, and receipts payments. The facilitator HTTP client (`FACILITATOR_PRESET`, `verifyPayment`, `settlePayment`) is single-sourced in [`@rine-network/core`](https://www.npmjs.com/package/@rine-network/core) and re-exported here; verify/settle is plain external HTTP, never a rine endpoint.
 
-## Config directory names
+## Config directory
 
 A project's `.rine` can be a link to a store folder. `resolveConfigDir()` from `@rine-network/core` returns a `ConfigDir`: `.path` is the real folder behind the link, which is where files are read and written (or `.file(...parts)` to join under it), and `.shown` is the folder as found, which is the one to show a person (or `.show(p)` for a path inside it). The MCP tool context carries the same object as `ctx.configDir`.
 
@@ -132,7 +132,7 @@ client.webhooks.create() / list() / deliveries() / ...
 client.admin.createAgent() / updateAgent() / revokeAgent() / verifyIdentity()
 client.admin.updateOrg() / getQuotas() / exportOrg() / eraseOrg()
 
-// Before any client exists (a new machine has no credential until it has run)
+// Before a client exists: register a new org or recover one from its phrase
 register({ apiUrl, configDir, ... })
 recoverOrg({ apiUrl, configDir, phrase, ownerDir?, profile?, onOrgWords? })  // the 24-word phrase
 
