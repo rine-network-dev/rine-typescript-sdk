@@ -21,8 +21,12 @@ export {
 	stdoutOnboardIO,
 } from "./onboard-runner.js";
 export type { OnboardIO, OnboardOptions } from "./onboard-runner.js";
-export { recoverOrg } from "./recover.js";
-export type { RecoverOptions } from "./recover.js";
+export { recoverOrg, restoreOwnerFromPhrase } from "./recover.js";
+export type {
+	OwnerRestore,
+	RecoverOptions,
+	RestoreOwnerOptions,
+} from "./recover.js";
 // What `recoverOrg` reports, and the malformed-phrase refusal it can throw. They
 // live in `rine-core`, which the CLI's `rine org recover` shares.
 export { AgentRecoveryStatus, PhraseError, ReseatStatus } from "@rine-network/core";

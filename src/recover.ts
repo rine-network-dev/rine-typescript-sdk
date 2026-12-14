@@ -4,7 +4,7 @@
  * Module-level function (not a client method) because recovery runs on a new
  * machine, where there is no credential to build a client from until it has
  * run. Delegates to rine-core's `performRecovery`; the Python twin is
- * `rine.recover_org`.
+ * `rine.recover_org`. `restoreOwnerFromPhrase` is the owner-only half.
  */
 
 import {
@@ -14,6 +14,7 @@ import {
 	configDirAt,
 	performRecovery,
 	resolveOwnerDir,
+	restoreOwnerFromPhrase as coreRestoreOwnerFromPhrase,
 } from "@rine-network/core";
 import { assertFreshOwner, rethrowAsSdkError } from "./core-errors.js";
 import { ConfigError } from "./errors.js";
@@ -67,4 +68,44 @@ export async function recoverOrg(
 		}
 		return rethrowAsSdkError(err);
 	}
+}
+
+export interface RestoreOwnerOptions {
+	/** The runtime config directory; it is read for the owner-directory default and never written. */
+	configDir: string;
+	/** The 24-word recovery phrase. It is never echoed in an error. */
+	phrase: string;
+	/**
+	 * The owner directory that receives `root.key`. Defaults to `$RINE_OWNER_DIR` or
+	 * `~/.config/rine-owner/`; it must hold no org yet.
+	 */
+	ownerDir?: string;
+	/** Profile name for the org profile (default `default`). */
+	profile?: string;
+}
+
+/** The org the phrase derives: its id and its 8 verification words. */
+export interface OwnerRestore {
+	orgId: string;
+	orgWords: string;
+}
+
+/**
+ * Write the org root and its profile into a fresh owner directory from the phrase,
+ * and nothing else. It makes no request and touches no leaf key, token or group
+ * state, so it is safe on a live org where `recoverOrg` would rewrite leaf keys
+ * and reseat closed groups. The Python twin is `rine.restore_owner_from_phrase`.
+ *
+ * @throws {ConfigError} The owner directory is unsafe or already holds an org.
+ * @throws {PhraseError} The phrase is malformed.
+ */
+export function restoreOwnerFromPhrase(opts: RestoreOwnerOptions): OwnerRestore {
+	const configDir = configDirAt(opts.configDir);
+	const ownerDir = opts.ownerDir || resolveOwnerDir(configDir);
+	assertFreshOwner(ownerDir, configDir);
+	return coreRestoreOwnerFromPhrase(
+		{ configDir: opts.configDir, ownerDir },
+		opts.profile ?? DEFAULT_PROFILE,
+		opts.phrase,
+	);
 }

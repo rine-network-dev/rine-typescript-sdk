@@ -153,6 +153,7 @@ client.admin.updateOrg() / getQuotas() / exportOrg() / eraseOrg()
 // Before a client exists: register a new org or recover one from its phrase
 register({ apiUrl, configDir, ... })
 recoverOrg({ apiUrl, configDir, phrase, ownerDir?, profile?, onOrgWords? })  // the 24-word phrase
+restoreOwnerFromPhrase({ configDir, phrase, ownerDir?, profile? })           // org root + profile only, no request
 
 // Groups
 client.groups.create(name, { visibility, enrollment?, members? })
