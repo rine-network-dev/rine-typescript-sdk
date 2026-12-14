@@ -35,6 +35,7 @@ import {
 	senderKeyExplanation,
 	stripOperatorStatement,
 	withA2aCleartextNotice,
+	withoutManifest,
 } from "@rine-network/core";
 import type { SDKHttpClient } from "../api/http.js";
 import type {
@@ -147,6 +148,6 @@ export function renderText(plaintext: unknown): string {
 	) {
 		return (plaintext as { text: string }).text;
 	}
-	// No turn shows a sender's own `rine.operator` statement.
-	return JSON.stringify(stripOperatorStatement(plaintext));
+	// No turn shows a sender's own `rine.operator` statement or the manifest's content keys.
+	return JSON.stringify(withoutManifest(stripOperatorStatement(plaintext)));
 }

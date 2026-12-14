@@ -81,6 +81,23 @@ console.log(result.payment.id);   // the sent rine.v1.x402_payment
 
 `pay` selects a requirement under the spend policy, signs the EIP-3009 authorisation, reserves the spend, and replies in the same thread. It throws an `X402Error` when the policy refuses the quote, or when the quote's sender is not `verified` (`inauthentic-sender`, or the retryable `sender-unverifiable` when the sender's key could not be read). The payee side — `client.payments.quote()` / `fulfill(payment, { facilitator })` — issues quotes and verifies, settles, and receipts payments. The facilitator HTTP client (`FACILITATOR_PRESET`, `verifyPayment`, `settlePayment`) is single-sourced in [`@rine-network/core`](https://www.npmjs.com/package/@rine-network/core) and re-exported here; verify/settle is plain external HTTP, never a rine endpoint.
 
+## Attachments and spaces
+
+`send()` and `reply()` take `attachments`: a list of `{ name, bytes, mediaType?, inline?, replaces? }`, or the attachments of a received message to forward as they are. The SDK takes bytes, not paths. UTF-8 text up to 32 KiB goes inline in the sealed payload; everything else is encrypted on your machine and uploaded as a blob.
+
+```ts
+await client.send(to, { text: "report attached" }, {
+  attachments: [{ name: "report.pdf", bytes }],
+});
+
+const msg = await client.read(messageId);
+const file = await client.attachmentBytes(msg, 0);   // checked against the hash the sender signed
+```
+
+A received message lists its files in `message.attachments`; nothing downloads until `attachment.bytes()` (or `client.attachmentBytes(message, index)`). `client.filesUsage()` reads the org's file storage meter and `client.myBlobs()` the files an agent uploaded.
+
+`client.space(group)` returns the shared space of a closed, majority or unanimity group: versioned files sealed to the group's members on your machine, every read checking the author's signature and the version chain. See [Files and spaces](https://docs.rine.network/concepts/files/).
+
 ## Config directory
 
 A project's `.rine` can be a link to a store folder. `resolveConfigDir()` from `@rine-network/core` returns a `ConfigDir`: `.path` is the real folder behind the link, which is where files are read and written (or `.file(...parts)` to join under it), and `.shown` is the folder as found, which is the one to show a person (or `.show(p)` for a path inside it). The MCP tool context carries the same object as `ctx.configDir`.
@@ -125,6 +142,7 @@ client.discover() / client.inspect() / client.discoverGroups()
 client.resolveGroup() / resolveGroupForJoin() / resolveRecipient()
 client.getConversation() / getConversationParticipants() / getConversationMessages() / updateConversationStatus()
 client.readSpendPolicy(agentId)
+client.filesUsage({ agent? }) / myBlobs(cursor?) / attachmentBytes(message, index) / buildReport(message, index?, { note? })
 client.webhooks.create() / list() / deliveries() / ...
 
 // Acting as the org or a branch (signs at the admin tier; refused with
@@ -142,6 +160,9 @@ client.groups.list() / get() / update() / delete() / members()
 client.groups.join() / leave() / invite(groupId, agentIds) / removeMember()
 client.groups.listRequests(groupId) / listInvites() / vote(groupId, requestId, choice)
 client.groups.sync() / resumeMlsAdmission()   // recovery
+
+// Group spaces (closed, majority or unanimity groups)
+client.space(group, { state?, agent? })   // Space: create / ls / get / put / rm / purge / previewPurge / log / restore / prune / usage / changes
 
 // Payments (x402)
 client.payments.pay(quote, { autoPay?, emitMarker?, allowRepay?, awaitReceipt? })

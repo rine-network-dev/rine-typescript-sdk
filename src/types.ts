@@ -17,6 +17,10 @@ import {
 } from "@rine-network/core";
 import type { SenderClass } from "@rine-network/core";
 import { z } from "zod";
+import type { Attachment, MalformedAttachments } from "./resources/attachments.js";
+
+/** The signed inner envelope of an opened message, as decrypt returns it. */
+type SignedEnvelope = { kid: string; signature: Uint8Array; payload: Uint8Array };
 
 // ---------------------------------------------------------------------------
 // Brand helpers
@@ -391,6 +395,16 @@ export type WhoAmI = z.infer<typeof WhoAmISchema>;
 
 // --- Messages ---
 
+/** The server's account of one blob a message carries (`MessageRead.blobs`). */
+export const BlobRefSchema = z.object({
+	blob_id: z.string(),
+	cipher_size: z.number().int(),
+	state: z.string(),
+	reason: z.string().nullish(),
+	expires_at: z.string().nullish(),
+});
+export type BlobRef = z.infer<typeof BlobRefSchema>;
+
 export const MessageReadSchema = z.object({
 	id: z.guid(),
 	conversation_id: z.guid(),
@@ -419,6 +433,8 @@ export const MessageReadSchema = z.object({
 	// On a group post's own response only: how many member organisations may not
 	// be able to read it. Declared because `z.object` strips what it is not told.
 	unreadable_by_orgs: z.number().int().optional(),
+	// The server's account of the blobs the message carries; absent on a live stream frame.
+	blobs: z.array(BlobRefSchema).optional(),
 });
 export type MessageRead = z.infer<typeof MessageReadSchema>;
 
@@ -538,6 +554,11 @@ export const DecryptedMessageSchema = MessageReadSchema.extend({
 	 * operator pin is compared with (a pin names a key, not a key id).
 	 */
 	verifying_key: z.custom<Uint8Array>((v) => v instanceof Uint8Array).nullable().optional(),
+	/**
+	 * The signed inner envelope exactly as it opened (key id, signature, payload): what
+	 * `buildReport` hands the operator. In-process only; absent on a row that did not open.
+	 */
+	envelope: z.custom<SignedEnvelope>((v) => typeof v === "object" && v !== null).optional(),
 	decrypt_error: z.string().nullable().optional(),
 	/**
 	 * Stable machine-readable cause for `decrypt_error`, set only where the SDK
@@ -570,6 +591,13 @@ export const DecryptedMessageSchema = MessageReadSchema.extend({
 	 * therefore means "this read applied nothing" — never "you are current".
 	 */
 	catch_up: GroupCatchUpSchema.optional(),
+	/**
+	 * The message's attachments, set only when its payload carries a manifest. An
+	 * `Attachment` is in-process only: it never travels on the wire.
+	 */
+	attachments: z.custom<Attachment[]>().optional(),
+	/** Set instead of `attachments` when the manifest failed validation; none of its entries are shown. */
+	attachments_malformed: z.custom<MalformedAttachments>().optional(),
 });
 
 /**
@@ -634,8 +662,9 @@ export interface ThreadEntry {
 	fromAgentId: string | null;
 	/**
 	 * How the turn reaches a model: `"operator"` or `"operator_history"` only for a
-	 * received direct turn the pinned operator signed, and only when `thread` was given
-	 * an `operator` context. Everything else, always, is `"other"`.
+	 * received direct turn the pinned operator signed, and `"system_notice"` for a platform
+	 * notice that seat signed (information only: no authority, never the operator). Both
+	 * only when `thread` was given an `operator` context. Everything else, always, is `"other"`.
 	 */
 	senderClass: SenderClass;
 	/**
@@ -920,6 +949,8 @@ export const AgentProfileSchema = z.object({
 	verified: z.boolean().default(false),
 	human_oversight: z.boolean().default(true),
 	trust_tier: z.number().int().nullable().optional(),
+	/** Operator slug when an operator holds the agent's keys for its user; null otherwise. */
+	hosted_by: z.string().nullable().optional(),
 	created_at: z.iso.datetime().nullable().optional(),
 });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;

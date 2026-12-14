@@ -125,6 +125,7 @@ export type {
 } from "./resources/groups.js";
 // The type of the `onMlsUnseated` client option, so a caller can type the hook it passes.
 export type { UnseatedHook } from "./resources/groups-mls-context.js";
+export type { SpaceOptions } from "./resources/spaces.js";
 // The per-agent halves of an admission result. Without them a caller can hold
 // `GroupCreateResult.mlsAdmission` and still not name what it iterates, which
 // is the gap that produced two re-declarations of the report shape.
@@ -411,6 +412,28 @@ export type {
 } from "@rine-network/core";
 
 // ---------------------------------------------------------------------------
+// Attachments and files
+// ---------------------------------------------------------------------------
+
+export { Attachment } from "./resources/attachments.js";
+export type {
+	AttachmentInput,
+	AttachmentRef,
+	MalformedAttachments,
+} from "./resources/attachments.js";
+export {
+	MAX_ATTACHMENT_BASE64_CHARS,
+	MAX_ATTACHMENT_BYTES,
+	attachmentsInput,
+	decodeAttachments,
+} from "./resources/attachments-decode.js";
+export { buildReport } from "./resources/attachments-report.js";
+export type { BuildReportOptions, MessageReport } from "./resources/attachments-report.js";
+export type { BlobRef } from "./types.js";
+export { attachmentsDigest, fallbackLine } from "@rine-network/core";
+export type { BlobPage, FilesUsage } from "@rine-network/core";
+
+// ---------------------------------------------------------------------------
 // Domain types (branded)
 // ---------------------------------------------------------------------------
 
@@ -577,6 +600,7 @@ export {
 	ConfigDirSource,
 	ConsentEnvError,
 	CorruptSpendJournalError,
+	FLEET_NOTICE_PURPOSE,
 	GROUPS_KEY_SCOPE,
 	HIDDEN_CONTROL_FRAME_READ,
 	HoldCode,
@@ -607,6 +631,7 @@ export {
 	SEATED_SIBLING_CLAUSE,
 	SENDER_KEY_UNDELIVERED_CODE,
 	SPEND_POLICY_ENV,
+	SYSTEM_NOTICE_CONTENT_NOTICE,
 	SeatDeferReason,
 	SeatFailReason,
 	SeatUpdateStatus,

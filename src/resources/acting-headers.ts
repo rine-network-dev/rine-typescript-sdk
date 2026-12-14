@@ -8,7 +8,7 @@
  * nothing: the client's own actor stands, exactly as before this option.
  */
 
-import type { HttpClient as CoreHttpClient } from "@rine-network/core";
+import { ACTING_AGENT_HEADER, type HttpClient as CoreHttpClient } from "@rine-network/core";
 import { actingAgentHeader } from "../api/acting-agent.js";
 import type { MessagesResource } from "./messages.js";
 
@@ -32,4 +32,18 @@ export async function actingHeaders(
 		);
 	}
 	return actingAgentHeader(agent, await messages.resolveSenderId(core, agent));
+}
+
+/**
+ * The attribution header of the agent a call acts as, always present: `agent` resolved, else the
+ * client's own actor, else the org's only agent. For a call whose answer is scoped to that agent
+ * (the files verbs), where a header-less call would be refused or answered for the wrong scope.
+ */
+export async function resolvedActingHeaders(
+	messages: Pick<MessagesResource, "resolveSenderActor">,
+	core: CoreHttpClient,
+	agent: string | undefined,
+): Promise<{ headers: Record<string, string> }> {
+	const { agentId } = await messages.resolveSenderActor(core, agent);
+	return { headers: { [ACTING_AGENT_HEADER]: agentId } };
 }

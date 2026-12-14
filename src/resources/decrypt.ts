@@ -77,6 +77,7 @@ import {
 import type { DecryptedMessage } from "../types.js";
 import { asReplay, type GroupDecryptMemo } from "../utils/decrypt-memo.js";
 import { openA2aCleartext } from "./a2a-cleartext-row.js";
+import { withReceivedAttachments } from "./attachments-receive.js";
 
 /**
  * Looser input shape accepted by `decryptEnvelope` and its helpers.
@@ -128,6 +129,10 @@ export interface DecryptEnvelopeOptions {
 export async function decryptEnvelope(
 	opts: DecryptEnvelopeOptions,
 ): Promise<DecryptedMessage> {
+	return withReceivedAttachments(opts.core, opts.agentId, await openEnvelope(opts));
+}
+
+async function openEnvelope(opts: DecryptEnvelopeOptions): Promise<DecryptedMessage> {
 	const {
 		core,
 		configDir,
@@ -374,6 +379,7 @@ function applyDecryptResult(
 		// The key bytes themselves, for the one reader that compares them with an
 		// operator pin. Set only on a verified message, as core sets it.
 		...(result.verifyingKey ? { verifying_key: result.verifyingKey } : {}),
+		...(result.envelope ? { envelope: result.envelope } : {}),
 		decrypt_error: null,
 		decrypt_error_code: null,
 		// Present only when the sender rotated past this client's cached key, so

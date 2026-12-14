@@ -14,7 +14,7 @@
  */
 
 import type { AdminClient } from "./admin.js";
-import type { AsyncRineClient } from "./client.js";
+import type { AsyncRineClient, ReplyOptions, SendOptions } from "./client.js";
 import type { GroupsResource } from "./resources/groups.js";
 import type { FunnelResource } from "./resources/funnel.js";
 import type { WebhooksResource } from "./resources/webhooks.js";
@@ -30,6 +30,10 @@ type _ClientSurfaceKeys =
 	| "markDelivered"
 	| "read"
 	| "reply"
+	| "attachmentBytes"
+	| "filesUsage"
+	| "buildReport"
+	| "myBlobs"
 	| "sendAndWait"
 	| "thread"
 	| "stream"
@@ -128,6 +132,7 @@ type _GroupsPin = Pick<GroupsResource, _GroupsSurfaceKeys>;
 type _WebhooksPin = Pick<WebhooksResource, _WebhooksSurfaceKeys>;
 type _FunnelPin = Pick<FunnelResource, _FunnelSurfaceKeys>;
 type _AdminPin = Pick<AdminClient, _AdminSurfaceKeys>;
+type _AttachmentOptionsPin = Pick<SendOptions, "attachments"> & Pick<ReplyOptions, "attachments">;
 
 /**
  * Public type-only export that forces tsc to evaluate all five pins.
@@ -140,4 +145,5 @@ export type SurfacePins = {
 	readonly webhooks: _WebhooksPin;
 	readonly funnel: _FunnelPin;
 	readonly admin: _AdminPin;
+	readonly attachments: _AttachmentOptionsPin;
 };

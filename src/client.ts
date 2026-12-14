@@ -3,13 +3,18 @@
  */
 
 import {
+	type BlobPage,
 	type ConfigDir,
+	type FilesUsage,
 	type OperatorContext,
 	type PolicyRead,
 	type RecipientTarget,
+	type Space,
 	type ResolvedActor,
 	ACTING_AGENT_HEADER,
 	THREAD_REF_SURFACES,
+	listBlobs,
+	filesUsage,
 	resolveThreadRef,
 } from "@rine-network/core";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -32,6 +37,8 @@ import {
 	type ParsedDecryptedMessage,
 	decryptEnvelope,
 } from "./resources/decrypt.js";
+import type { AttachmentSource } from "./resources/attachments-send.js";
+import { type MessageReport, buildReport } from "./resources/attachments-report.js";
 import { createMessageIntake } from "./resources/message-intake.js";
 import {
 	type DiscoverGroupsOptions,
@@ -63,6 +70,8 @@ import {
 	fetchThread,
 	transcriptPath,
 } from "./resources/thread.js";
+import { type SpaceOptions, openClientSpace } from "./resources/spaces.js";
+import { resolvedActingHeaders } from "./resources/acting-headers.js";
 import { FunnelResource } from "./resources/funnel.js";
 import { WebhooksResource } from "./resources/webhooks.js";
 import {
@@ -149,6 +158,13 @@ export interface SendOptions<T = unknown> {
 	agent?: string;
 	signal?: AbortSignal;
 	/**
+	 * Files to attach: bytes in (`{ name, bytes }`) or an attachment of a received message to
+	 * forward. Text files go inline while the inline budget holds; everything else is sealed and
+	 * uploaded as a blob. Refused before any upload when a name, a media type or the payload is
+	 * unusable, and for an x402 payment message.
+	 */
+	attachments?: readonly AttachmentSource[];
+	/**
 	 * Standard Schema v1 — validates the outbound payload *before* encrypt.
 	 * A schema failure throws `ValidationError` and no message is sent
 	 * (validated before encrypt). Zero-runtime-cost type-only integration.
@@ -202,7 +218,8 @@ export interface ThreadOptions {
 	/**
 	 * The operator classifier's context. With one, each received direct turn the
 	 * pinned operator signed carries `senderClass` `"operator"` (or
-	 * `"operator_history"` once its statement has been shown); omitted, every
+	 * `"operator_history"` once its statement has been shown), and each platform
+	 * notice that seat signed carries `"system_notice"`; omitted, every
 	 * turn is `"other"`. A thread shows the turn's text to a model, so
 	 * classifying it uses up the statement.
 	 */
@@ -245,6 +262,13 @@ export interface ReplyOptions<T = unknown> {
 	idempotencyKey?: string;
 	agent?: string;
 	signal?: AbortSignal;
+	/**
+	 * Files to attach: bytes in (`{ name, bytes }`) or an attachment of a received message to
+	 * forward. Text files go inline while the inline budget holds; everything else is sealed and
+	 * uploaded as a blob. Refused before any upload when a name, a media type or the payload is
+	 * unusable, and for an x402 payment message.
+	 */
+	attachments?: readonly AttachmentSource[];
 	/** Validates the outbound reply payload before encrypt. */
 	schema?: StandardSchemaV1<unknown, T>;
 }
@@ -558,6 +582,47 @@ export class AsyncRineClient implements AsyncDisposable {
 			signal: this._signal,
 			...opts,
 		});
+	}
+
+	/** The org's file storage: used, limit, what expires next; breakdowns cover `opts.agent`'s own files. */
+	async filesUsage(opts?: { agent?: string; signal?: AbortSignal }): Promise<FilesUsage> {
+		const core = this.http.getCoreHttpClient({ signal: opts?.signal ?? this._signal });
+		return filesUsage(core, await resolvedActingHeaders(this.messagingResource, core, opts?.agent));
+	}
+
+	/** One page of the agent's own uploads, newest first; `cursor` is the previous page's `next_cursor`. */
+	async myBlobs(cursor?: string, opts?: { agent?: string; signal?: AbortSignal }): Promise<BlobPage> {
+		const core = this.http.getCoreHttpClient({ signal: opts?.signal ?? this._signal });
+		const acting = await resolvedActingHeaders(this.messagingResource, core, opts?.agent);
+		return listBlobs(core, { cursor, ...acting });
+	}
+
+	/**
+	 * The plaintext of attachment `index` of a message returned by `read`, `inbox` or `thread`:
+	 * `message.attachments[index].bytes()`. A blob is downloaded as the agent that read the message
+	 * and opened against its signed manifest; nothing is returned unless every check passes.
+	 */
+	attachmentBytes(message: DecryptedMessage, index: number, opts?: { signal?: AbortSignal }): Promise<Uint8Array> {
+		const attachment = message.attachments?.[index];
+		if (attachment === undefined) throw new RangeError(`The message has no attachment ${index}`);
+		return attachment.bytes(opts);
+	}
+
+	/**
+	 * The verifiable report on attachment `index` of a message returned by `read`, `inbox` or
+	 * `thread`, or on all of it. `JSON.stringify` of it is what the operator receives: it shows them
+	 * the reported file, and the rest of the message, so they can check the sender's signature.
+	 *
+	 * @throws {ReportUnavailableError} The message did not open as a signed envelope.
+	 * @throws {RangeError} The message has no attachment `index`.
+	 */
+	async buildReport(
+		message: DecryptedMessage,
+		index?: number,
+		opts?: { note?: string; agent?: string },
+	): Promise<MessageReport> {
+		const readerAgentId = message.group_id == null ? undefined : (await this.resolveActor(opts?.agent)).agentId;
+		return buildReport(message, { index, note: opts?.note, readerAgentId });
 	}
 
 	/** Fetch and decrypt a single message by ID. */
@@ -1005,6 +1070,15 @@ export class AsyncRineClient implements AsyncDisposable {
 			reference,
 			this.withSignalOf(opts),
 		);
+	}
+
+	/**
+	 * The shared space of a group, as one agent works on it; no request is made until a verb is
+	 * called. The group is a UUID, handle or bare name; `opts.agent` must hold a seat in it.
+	 */
+	space(group: string, opts: SpaceOptions = {}): Space {
+		const resolve = (ref: string, o: ResolveReferenceOptions) => this.resolveGroup(ref, o);
+		return openClientSpace(this.http, this.messagingResource, resolve, group, opts);
 	}
 
 	/**

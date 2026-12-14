@@ -119,6 +119,7 @@ function unwrapDirectoryCard(data: unknown, fallbackId: string): unknown {
 		verified: rine.verified ?? false,
 		human_oversight: rine.human_oversight ?? true,
 		trust_tier: rine.trust_tier ?? null,
+		hosted_by: rine.hosted_by ?? null,
 		created_at: directoryMetadata.registered_at ?? null,
 	};
 }

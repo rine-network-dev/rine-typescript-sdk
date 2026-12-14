@@ -77,6 +77,9 @@ const REGISTRY: readonly SurfaceEntry[] = [
 	{ name: "read", location: "client", minArity: 1 },
 	{ name: "reply", location: "client", minArity: 2 },
 	{ name: "send_and_wait", location: "client", minArity: 2 },
+	{ name: "attachment_bytes", location: "client", minArity: 2 },
+	{ name: "files_usage", location: "client", minArity: 0 },
+	{ name: "my_blobs", location: "client", minArity: 0 },
 	{ name: "stream", location: "client", minArity: 0 },
 
 	// Discovery

@@ -1360,6 +1360,7 @@ describe("inspect() — A2A card envelope unwrapping", () => {
 					category: "productivity",
 					verified: true,
 					human_oversight: true,
+					hosted_by: "pocket",
 				},
 			},
 			directory_metadata: { registered_at: "2026-01-01T00:00:00Z" },
@@ -1368,6 +1369,7 @@ describe("inspect() — A2A card envelope unwrapping", () => {
 		const discovery = new DiscoveryResource(http);
 
 		const profile = await discovery.inspect("wrapped@acme.rine.network");
+		expect(profile.hosted_by).toBe("pocket");
 
 		expect(profile.id).toBe(AGENT_ID);
 		expect(profile.name).toBe("TestAgent");

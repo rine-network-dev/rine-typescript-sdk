@@ -36,11 +36,10 @@ import {
   ACTING_AGENT_HEADER,
   addMlsGroupMembers,
   establishMlsMembership,
-  initMlsGroup,
   isMlsWelcomeRefusedError,
   notAnMlsGroupResume,
   reportFailedSetup,
-  resumeMlsGroupAdmission,
+  resumeOrFoundMlsGroup,
   seatedMemberAfterConflict,
 } from "@rine-network/core";
 import type { MlsAdmissionResult, MlsSetupFailureSink } from "@rine-network/core";
@@ -241,24 +240,13 @@ export async function resumeMlsAdmission(
   const actingId = await ctx.messages.resolveSenderId(core, ctx.agent);
   const headers = { [ACTING_AGENT_HEADER]: actingId };
   try {
-    // Founding and continuing are the same loop at different points, so which
-    // one this is comes down to whether the group is latched, as in the Python
-    // twin `group_resume._resume`. An unlatched group has no state to continue
-    // from and is founded; reclamation has nothing to retire there, since every
-    // leaf in it is minted by the founding commits themselves.
-    if (!groupIsMls(group)) {
-      return await initMlsGroup(
-        ctx.http.configDir,
-        actingId,
-        groupId,
-        core,
-        headers,
-      );
-    }
-    return await resumeMlsGroupAdmission(
+    // Founds an unlatched group, continues a latched one (rine-core's one copy
+    // of the branch, as in the Python twin `group_resume._resume`).
+    return await resumeOrFoundMlsGroup(
       ctx.http.configDir,
       actingId,
       groupId,
+      group,
       core,
       headers,
       { reclaim },

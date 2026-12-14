@@ -40,7 +40,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const recoverGroupMock = vi.fn();
 const initMlsGroupMock = vi.fn();
-const resumeMlsGroupAdmissionMock = vi.fn();
+const resumeOrFoundMlsGroupMock = vi.fn();
 const sendGroupInviteNotificationMock = vi.fn();
 // 🔴 The MLS commit itself, mocked so that "which row decided the regime" is
 // directly observable. `addMembersToMls` gates on `groupIsMls(group)` and
@@ -66,8 +66,8 @@ vi.mock("@rine-network/core", async (importOriginal) => {
 		// one the real ladder produces.
 		recoverGroup: (...a: unknown[]) => recoverGroupMock(...a),
 		initMlsGroup: (...a: unknown[]) => initMlsGroupMock(...a),
-		resumeMlsGroupAdmission: (...a: unknown[]) =>
-			resumeMlsGroupAdmissionMock(...a),
+		resumeOrFoundMlsGroup: (...a: unknown[]) =>
+			resumeOrFoundMlsGroupMock(...a),
 		sendGroupInviteNotification: (...a: unknown[]) =>
 			sendGroupInviteNotificationMock(...a),
 		addMlsGroupMembers: (...a: unknown[]) => addMlsGroupMembersMock(...a),

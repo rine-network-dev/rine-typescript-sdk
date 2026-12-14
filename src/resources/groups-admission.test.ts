@@ -29,7 +29,7 @@ import {
 
 const initMlsGroupMock = vi.fn();
 const addMlsGroupMembersMock = vi.fn();
-const resumeMlsGroupAdmissionMock = vi.fn();
+const resumeOrFoundMlsGroupMock = vi.fn();
 const sendGroupInviteNotificationMock = vi.fn();
 
 vi.mock("@rine-network/core", async (importOriginal) => {
@@ -38,8 +38,8 @@ vi.mock("@rine-network/core", async (importOriginal) => {
     ...actual,
     initMlsGroup: (...a: unknown[]) => initMlsGroupMock(...a),
     addMlsGroupMembers: (...a: unknown[]) => addMlsGroupMembersMock(...a),
-    resumeMlsGroupAdmission: (...a: unknown[]) =>
-      resumeMlsGroupAdmissionMock(...a),
+    resumeOrFoundMlsGroup: (...a: unknown[]) =>
+      resumeOrFoundMlsGroupMock(...a),
     sendGroupInviteNotification: (...a: unknown[]) =>
       sendGroupInviteNotificationMock(...a),
   };
@@ -323,7 +323,7 @@ describe("GroupsResource.invite — one agent, or many", () => {
 
 describe("GroupsResource.resumeMlsAdmission", () => {
   it("runs the add path over the group's still-unseated invitees", async () => {
-    resumeMlsGroupAdmissionMock.mockResolvedValue({
+    resumeOrFoundMlsGroupMock.mockResolvedValue({
       epoch: 4,
       commits: 1,
       added: 3,
@@ -334,10 +334,11 @@ describe("GroupsResource.resumeMlsAdmission", () => {
 
     const result = await groups.resumeMlsAdmission(GROUP_ID);
 
-    expect(resumeMlsGroupAdmissionMock).toHaveBeenCalledWith(
+    expect(resumeOrFoundMlsGroupMock).toHaveBeenCalledWith(
       CONFIG_DIR,
       ADMIN_ID,
       GROUP_ID,
+      expect.objectContaining({ mls_group_id: MLS_LATCH }),
       expect.anything(),
       { "X-Rine-Agent": ADMIN_ID },
       // Reclamation removes leaves and costs one O(N) commit per leaf,
@@ -347,12 +348,13 @@ describe("GroupsResource.resumeMlsAdmission", () => {
     expect(result.added).toBe(3);
   });
 
-  it("founds a group whose ratchet tree was never founded, then seats its roster", async () => {
+  it("hands an unfounded group's row to the shared found-or-resume helper", async () => {
     // The Python twin `group_resume._resume` branches on the latch the same
-    // way: an unlatched group has no state to continue from. Before this, the
-    // call reached `resumeMlsGroupAdmission`, which needs local state, and the
-    // caller got "no MLS state for <uuid>" for a group that had none to lose.
-    initMlsGroupMock.mockResolvedValue({
+    // way: an unlatched group has no state to continue from. The branch lives
+    // in rine-core's `resumeOrFoundMlsGroup`, shared with the CLI and MCP, and
+    // its found and resume arms are pinned on the real code in
+    // `rine-core/test/mls-admission.test.ts`.
+    resumeOrFoundMlsGroupMock.mockResolvedValue({
       epoch: 1,
       commits: 1,
       added: 2,
@@ -363,14 +365,15 @@ describe("GroupsResource.resumeMlsAdmission", () => {
 
     const result = await groups.resumeMlsAdmission(GROUP_ID, { reclaim: true });
 
-    expect(initMlsGroupMock).toHaveBeenCalledWith(
+    expect(resumeOrFoundMlsGroupMock).toHaveBeenCalledWith(
       CONFIG_DIR,
       ADMIN_ID,
       GROUP_ID,
+      expect.objectContaining({ mls_group_id: null }),
       expect.anything(),
       { "X-Rine-Agent": ADMIN_ID },
+      { reclaim: true },
     );
-    expect(resumeMlsGroupAdmissionMock).not.toHaveBeenCalled();
     expect(result.added).toBe(2);
   });
 
@@ -389,12 +392,11 @@ describe("GroupsResource.resumeMlsAdmission", () => {
     await expect(
       groups.resumeMlsAdmission(GROUP_ID, { reclaim: true }),
     ).rejects.toThrow(notAnMlsGroupResume("#dev@acme.rine.network"));
-    expect(initMlsGroupMock).not.toHaveBeenCalled();
-    expect(resumeMlsGroupAdmissionMock).not.toHaveBeenCalled();
+    expect(resumeOrFoundMlsGroupMock).not.toHaveBeenCalled();
   });
 
   it("retires orphaned leaves only when the caller asks", async () => {
-    resumeMlsGroupAdmissionMock.mockResolvedValue({
+    resumeOrFoundMlsGroupMock.mockResolvedValue({
       epoch: 6,
       commits: 0,
       added: 0,
@@ -406,10 +408,11 @@ describe("GroupsResource.resumeMlsAdmission", () => {
 
     const result = await groups.resumeMlsAdmission(GROUP_ID, { reclaim: true });
 
-    expect(resumeMlsGroupAdmissionMock).toHaveBeenCalledWith(
+    expect(resumeOrFoundMlsGroupMock).toHaveBeenCalledWith(
       CONFIG_DIR,
       ADMIN_ID,
       GROUP_ID,
+      expect.objectContaining({ mls_group_id: MLS_LATCH }),
       expect.anything(),
       { "X-Rine-Agent": ADMIN_ID },
       { reclaim: true },
@@ -429,7 +432,7 @@ describe("GroupsResource.resumeMlsAdmission", () => {
     await expect(groups.resumeMlsAdmission(GROUP_ID)).rejects.toThrow(
       /holds no local key material/,
     );
-    expect(resumeMlsGroupAdmissionMock).not.toHaveBeenCalled();
+    expect(resumeOrFoundMlsGroupMock).not.toHaveBeenCalled();
   });
 });
 

@@ -71,6 +71,7 @@ import {
 import { groupAcceptsMlsSendOnly } from "../format/groups.js";
 import { anySignal } from "../utils/abort.js";
 import { CursorPage } from "../utils/cursor-page.js";
+import { prepareAttachments } from "./attachments-send.js";
 import { decryptEnvelope } from "./decrypt.js";
 import { isSettled } from "./settled.js";
 
@@ -150,6 +151,7 @@ export class MessagesResource {
 			// here once and handed to both.
 			const agents = await fetchAgents(core);
 			const senderId = await this.resolveSenderId(core, opts.agent, agents);
+			const attached = await prepareAttachments(core, senderId, payload, opts);
 
 			// The contract's recipient door (`rine-core/src/recipient-resolution.ts`),
 			// which is where the dispatch table, the reason each class routes where
@@ -193,12 +195,12 @@ export class MessagesResource {
 						// refused here rather than read through a cast.
 						{ kind: "group", group: parse(GroupReadSchema, recipient.row) }
 					: { kind: "agent", agentId: recipient.id },
-				payload,
+				attached.payload,
 				opts,
 			);
 
 			const post = (sendBody: Record<string, unknown>) =>
-				this.http.post<unknown>("/messages", sendBody, {
+				this.http.post<unknown>("/messages", { ...sendBody, ...attached.fields }, {
 					signal: op.signal,
 					operation: "send",
 					extraHeaders: mergeHeaders(
@@ -544,11 +546,12 @@ export class MessagesResource {
 			}
 
 			// 4. Encrypt to the original sender's public encryption key.
+			const attached = await prepareAttachments(core, senderId, payload, opts);
 			const encrypted = await sealForAgent(
 				core,
 				this.http.configDir,
 				{ senderAgentId: senderId, recipientAgentId: recipientId },
-				payload,
+				attached.payload,
 			);
 
 			const body: Record<string, unknown> = {
@@ -560,6 +563,7 @@ export class MessagesResource {
 				// it. The server persists it so the sender can later
 				// self-read its own reply via `thread()`.
 				...encrypted,
+				...attached.fields,
 			};
 			if (opts.metadata) body.metadata = opts.metadata;
 
