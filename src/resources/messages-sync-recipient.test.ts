@@ -37,13 +37,11 @@ const GROUP_ID = randomUUID();
 const BOT_ID = randomUUID();
 
 /**
- * The refusal's HEAD, as `rine-mastra` and `rine-eve` prefix-match it.
+ * The refusal's HEAD, the wording already published.
  *
- * 🔴 Written out here rather than imported from the resource. Both connectors
- * hold their own `GROUP_ON_WAIT_PREFIX` string literal, are invisible to
- * `ci.sh`, and are typecheck-gated inside the publish train's `set -e` subshell
- * — so the thing worth asserting is that the shipped bytes still start this way,
- * which an import of the constant under test could not tell me.
+ * 🔴 Written out here rather than imported from the resource: the thing worth
+ * asserting is that the shipped bytes still start this way, which an import of
+ * the constant under test could not tell me.
  */
 const REFUSAL_HEAD = "sendAndWait() does not support group handles";
 
@@ -144,11 +142,9 @@ const groupReads = (reads: string[]) =>
  *
  * 🔴 A slice compared for EQUALITY, never `toThrow(REFUSAL_HEAD)` and never a
  * `RegExp` built from it. `toThrow(string)` is a substring test, which would
- * pass on a message that merely CONTAINS the head — and the head's whole value
- * to `rine-mastra` and `rine-eve` is that it comes first, because both reach the
- * pinned model-facing sentence through `startsWith`. A `RegExp` built from the
- * head is worse than useless: `sendAndWait()` carries a literal `()`, which is
- * an empty capture group, so the pattern silently stops requiring the two
+ * pass on a message that merely CONTAINS the head, which is not the same as one
+ * that STARTS with it. A `RegExp` built from the head is worse than useless:
+ * `sendAndWait()` carries a literal `()`, which is an empty capture group, so the pattern silently stops requiring the two
  * characters it looks like it is requiring.
  *
  * Resolving is a failure with its own sentence, so a verb that stopped refusing
@@ -215,7 +211,7 @@ describe("sendAndWait() with a recipient that names a group", () => {
 		// `422 sync endpoint does not support group handles`. The classification
 		// table reads the sigil alone, so the same refusal now arrives before any
 		// of that: same class of answer, no key minted, nothing written, and the
-		// sentence the two connectors prefix-match instead of a raw 422.
+		// typed refusal the two connectors recognise instead of a raw 422.
 		const { client, writes } = makeClient();
 
 		expect(await refusalHead(client.sendAndWait("#ops@" as never, { hi: true }))).toBe(

@@ -523,6 +523,12 @@ export {
 export type { UnfoundedGroupRepair } from "./format/groups.js";
 
 // ---------------------------------------------------------------------------
+// Shared connector rendering (mastra and eve print the same text from here)
+// ---------------------------------------------------------------------------
+
+export * from "./format/index.js";
+
+// ---------------------------------------------------------------------------
 // Whether a decrypted row is finished and may be marked delivered: it opened,
 // it was never ciphertext, or its author was refused. Inbox tools filter the
 // ids they acknowledge with it.

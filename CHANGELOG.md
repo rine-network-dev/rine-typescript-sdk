@@ -5,6 +5,15 @@ All notable changes to `@rine-network/sdk` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-12-24
+
+Text written by other people is shown as data, and the package's typings install cleanly.
+
+- The text renderers that `@rine-network/mastra` and `@rine-network/eve` print are exported here (`renderRequests`, `renderFilesUsage`, `formatConnectorError` and others). They indent every line of a peer's text, so a message cannot forge an inbox row, and put the untrusted-content notice above it. `indented` and `withNotice` do the same for your own renderer.
+- `@standard-schema/spec` is a dependency, because the typings import it. A TypeScript project without `skipLibCheck` no longer reports an error after installing the SDK.
+- A post in an open group is refused when it was sealed under another member's sender key. Before, a member could post that way and make the other member's own next message unreadable.
+- An older signed spend policy no longer counts once the owner has signed a newer one: it is read as untrusted, so every payment asks. `rine wallet policy set` keeps the newest date per agent in the owner folder.
+
 ## [0.20.1] - 2026-12-14
 
 The owner key can be restored on its own from the recovery phrase.

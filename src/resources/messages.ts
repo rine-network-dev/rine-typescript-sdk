@@ -84,13 +84,10 @@ type Recipient = AgentHandle | AgentUuid | GroupHandle | GroupUuid;
 /**
  * What `sendAndWait` says about a group, whichever way the group was named.
  *
- * 🔴 **Append to this sentence; never change its head.** `rine-mastra`
- * (`src/errors.ts`) and `rine-eve` (`src/errors.ts`) each hold a
- * `GROUP_ON_WAIT_PREFIX` and `startsWith` it to reach the one refusal the
- * backend pins byte-for-byte across five packages
- * (`GROUP_ON_WAIT_MESSAGE_COPIES`, `tests/helpers_client_paths.py`). Both
- * packages are invisible to `ci.sh` and typecheck-gated inside the publish
- * train's `set -e` subshell, so a reworded head aborts a release mid-upload.
+ * Typed as `UnsupportedTargetError`, so `rine-mastra` and `rine-eve` recognise
+ * it with `instanceof` and answer a model with their fixed 1:1-only sentence
+ * (`GROUP_ON_WAIT_MESSAGE`) rather than reading this one. The head is still the
+ * wording already published, so append to it rather than rewording it.
  *
  * One constant for BOTH classes this verb refuses — the sigil and the group
  * UUID — and deliberately not a second sentence for the id. The wording is the
