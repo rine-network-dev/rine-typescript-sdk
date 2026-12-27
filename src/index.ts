@@ -338,6 +338,7 @@ export {
 	OrgMismatchError,
 	ProjectDirRefusalCode,
 	ProjectDirRefusedError,
+	idempotentReplaySentence,
 	isAgentIdMismatchError,
 	isEscrowGapError,
 	isGroupIdentityMismatchError,

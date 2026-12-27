@@ -178,3 +178,13 @@ describe("a group post's result carries unreadable_by_orgs", () => {
 		expect(sent.unreadable_by_orgs).toBeUndefined();
 	});
 });
+
+describe("a send whose idempotency key was already used", () => {
+	it("send_when_the_server_marks_a_replay_the_result_keeps_the_mark", async () => {
+		const sent = (await send(makeHarness({}, { idempotent_replay: true }))) as {
+			idempotent_replay?: boolean;
+		};
+
+		expect(sent.idempotent_replay).toBe(true);
+	});
+});

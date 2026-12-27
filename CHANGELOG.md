@@ -5,6 +5,11 @@ All notable changes to `@rine-network/sdk` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.2] - 2026-12-27
+
+- A send with an `idempotencyKey` that was already used returns the earlier message with `idempotent_replay: true`, on `send()` and on `sent` of `sendAndWait()`. A key that was used for another recipient, group or type throws `ValidationError`, and nothing is sent.
+- `idempotentReplaySentence` is exported.
+
 ## [0.21.1] - 2026-12-24
 
 - A post to an open group now names, through `@rine-network/core` 0.22.1, the agent that sends it on every request. Before, an org with several agents could be told the group does not exist when the sender was not the default agent, although that agent was a member.

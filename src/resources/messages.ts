@@ -642,8 +642,9 @@ export class MessagesResource {
 
 			const timeoutMs = opts.timeout ?? 30_000;
 			const raw = await this.http.post<{
-				message: unknown;
+				message: object;
 				reply: unknown;
+				idempotent_replay?: boolean;
 			} | null>(
 				"/messages/sync",
 				body,
@@ -658,8 +659,11 @@ export class MessagesResource {
 				},
 			);
 
-			// Server returns SyncMessageResponse = { message, reply, conversation_id, status }.
-			const sent = parse(MessageReadSchema, raw?.message);
+			// The server marks a replay beside `message`; `sent` carries it, as `send()`'s result does.
+			const sent = parse(
+				MessageReadSchema,
+				raw?.message && { ...raw.message, idempotent_replay: raw.idempotent_replay },
+			);
 
 			let decryptedReply: DecryptedMessage | null = null;
 			const rawReply = raw?.reply;

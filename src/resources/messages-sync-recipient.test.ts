@@ -99,7 +99,10 @@ const RESPONSE = {
  * owner of nor seated in, and a server fault, which is not an answer about the
  * reference at all.
  */
-function makeClient(refuseWith: Record<string, number> = {}): {
+function makeClient(
+	refuseWith: Record<string, number> = {},
+	answer: object = RESPONSE,
+): {
 	client: InstanceType<typeof AsyncRineClient>;
 	reads: string[];
 	writes: string[];
@@ -127,7 +130,7 @@ function makeClient(refuseWith: Record<string, number> = {}): {
 	// biome-ignore lint/suspicious/noExplicitAny: test override
 	(client as any).http.post = vi.fn(async (path: string) => {
 		writes.push(path);
-		return RESPONSE;
+		return answer;
 	});
 
 	return { client, reads, writes };
@@ -286,5 +289,19 @@ describe("sendAndWait() with everything that is NOT a group", () => {
 		).rejects.toThrow(/ops/);
 		expect(writes).toEqual([]);
 		expect(groupReads(reads)).toEqual([]);
+	});
+});
+
+describe("sendAndWait() with an idempotency key that was already used", () => {
+	it.each([true, false])("carries the server's mark (%s) on the sent message", async (replayed) => {
+		const { client } = makeClient({}, { ...RESPONSE, idempotent_replay: replayed });
+
+		const { sent } = await client.sendAndWait(
+			BOT_ID as never,
+			{ text: "hi" },
+			{ idempotencyKey: "k" },
+		);
+
+		expect(sent.idempotent_replay).toBe(replayed);
 	});
 });
